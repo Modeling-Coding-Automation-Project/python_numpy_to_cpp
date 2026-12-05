@@ -9,7 +9,8 @@
 |---|---|---|
 | `arithmetic_operation.py` | `arithmetic_operation.cpp` | 行列生成・積・転置・ゼロ/1/定数埋め |
 | `concatenation.py` | `concatenation.cpp` | 縦横連結、block、tile |
-| `matrix_action.py` | `matrix_action.cpp` | reshape、部分置換、norm、要素積 |
+| [matrix_action.py](../sample/matrix_action.py) | [matrix_action.cpp](../sample/matrix_action.cpp) | reshape、部分置換、ノルム、要素積、内積、挿入位置の探索、条件選択、非ゼロ位置 |
+| [math_operation.py](../sample/math_operation.py) | [math_operation.cpp](../sample/math_operation.cpp) | 有限値・無限大・NaN の判定、範囲制限、差分、累積和、畳み込み |
 | `left_divide.py` | `left_divide.cpp` | 連立方程式 `solve` |
 | `inverse.py` | `inverse.cpp` | 逆行列 `inv` |
 | `cholesky.py` | `cholesky.cpp` | Cholesky 分解 |
@@ -40,12 +41,22 @@
 | `A[1:4,1:4] = C` | `substitute_part_matrix<1,1>(A, C)` |
 | `np.linalg.norm(C)` | `norm(C)` |
 | `E = C * D`（要素積） | `element_wise_multiply(E, C, D)` |
+| `np.dot(a, b)` | `dot(a, b)` または `inner_product(a, b)` |
+| `np.searchsorted(a, v)` / `np.searchsorted(a, v, side="right")` | `searchsorted(a, v)` / `searchsorted_right(a, v)` |
+| `np.where(condition, x, y)` | `where(condition, x, y)` |
+| `np.nonzero(A)` | `nonzero(A)`（有効件数は戻り値の `count`） |
 | `np.linalg.solve(A,C)` | `make_LinalgSolver<...>().solve(A,C)` |
 | `np.linalg.inv(A)` | `make_LinalgSolverInv<...>().inv(A)` |
 | `np.linalg.cholesky(A).T`（上三角因子） | `make_LinalgSolverCholesky<...>().solve(A)` |
 | `np.linalg.qr(A)` | `make_LinalgSolverQR<...>()` + `solve/get_Q/get_R` |
 | `np.linalg.eig(A)` | `make_LinalgSolverEig*<...>()` + `solve_eigen_*/get_*` |
 | `np.sin(2*np.pi*time)` | `sin(2.0 * PI * time)` |
+| `np.isfinite(A)` / `np.isinf(A)` / `np.isnan(A)` | `isfinite(A)` / `isinf(A)` / `isnan(A)` |
+| `np.clip(A, lo, hi)` | `clip(A, lo, hi)` |
+| `np.diff(A)` / `np.diff(A, axis=0)` | `diff(A)` / `diff_axis0(A)` |
+| `np.cumsum(A)` | `cumsum(A)` |
+| `np.cumsum(A, axis=0)` / `np.cumsum(A, axis=1)` | `cumsum_axis0(A)` / `cumsum_axis1(A)` |
+| `np.convolve(a, v, mode="full")` / `"same"` / `"valid"` | `convolve_full(a, v)` / `convolve_same(a, v)` / `convolve_valid(a, v)` |
 
 > 補足: `python_numpy` の数学関数は、スカラーだけでなく行列も引数に取れます。
 > そのため `sin`, `cos`, `tan`, `exp`, `sqrt`, `log`, `abs`, `pow` などを、NumPy と同じ感覚で行列へ適用できます。

@@ -9,6 +9,8 @@
  * - Substituting values from a dense matrix into a sparse matrix.
  * - Creating a dense matrix from a sparse matrix.
  * - Substituting a smaller matrix into a larger matrix at a specified position.
+ * - Finding insertion positions, selecting elements, and listing coordinates.
+ * - Computing vector and matrix products.
  */
 #include <iostream>
 
@@ -98,6 +100,43 @@ int main() {
     std::cout << std::endl;
   }
   std::cout << std::endl;
+
+  /* Insertion positions before and after equal values */
+  const auto sorted_values = make_DenseMatrix<1, 4>(1, 3, 3, 7);
+  std::cout << "Left insertion index = " << searchsorted(sorted_values, 3)
+            << std::endl;
+  std::cout << "Right insertion index = "
+            << searchsorted_right(sorted_values, 3) << std::endl;
+
+  /* Replace zeros in C with -1 */
+  const auto filled = where(C, C, -1.0);
+  std::cout << "Filled C = " << std::endl;
+  for (size_t i = 0; i < filled.rows(); ++i) {
+    for (size_t j = 0; j < filled.cols(); ++j) {
+      std::cout << filled(i, j) << " ";
+    }
+    std::cout << std::endl;
+  }
+
+  /* Nonzero coordinates of C in row-major order */
+  const auto positions = nonzero(C);
+  std::cout << "Nonzero coordinates of C = " << std::endl;
+  for (size_t i = 0; i < positions.count; ++i) {
+    std::cout << "(" << positions.rows[i] << ", " << positions.cols[i] << ")"
+              << std::endl;
+  }
+
+  /* Vector dot product and matrix-vector product */
+  const auto weights = make_DenseMatrix<3, 1>(1.0, 2.0, 3.0);
+  std::cout << "Squared length of weights = " << dot(weights, weights)
+            << std::endl;
+
+  // inner_product(C, weights) is equivalent to dot(C, weights).
+  const auto weighted = inner_product(C, weights);
+  std::cout << "C dot weights = " << std::endl;
+  for (size_t i = 0; i < weighted.rows(); ++i) {
+    std::cout << weighted(i, 0) << std::endl;
+  }
 
   return 0;
 }

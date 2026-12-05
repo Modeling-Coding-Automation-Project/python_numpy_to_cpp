@@ -1,6 +1,6 @@
-# 03. 行列操作（積・転置・連結・reshape・置換・ノルム）
+# 03. 行列操作と数学関数
 
-この章では、`sample/arithmetic_operation.cpp` / `sample/concatenation.cpp` / `sample/matrix_action.cpp` / `sample/trigonometric.cpp` / `sample/convolve.cpp` の使い方をまとめます。
+この章では、行列の演算・変形、ベクトルの畳み込み、要素ごとの判定や条件選択を扱います。
 
 ## 3.1 基本演算と表示
 
@@ -108,7 +108,7 @@ substitute_part_matrix<1, 1>(A, C);
 
 ---
 
-## 3.6 ノルム・要素ごとの積
+## 3.6 ノルム・要素ごとの積・内積
 
 ```cpp
 auto C_norm = norm(C);
@@ -120,7 +120,16 @@ NumPy 対応:
 - `norm(C)` ↔ `np.linalg.norm(C)`
 - `element_wise_multiply(E, X, Y)` ↔ `E = X * Y`
 
-`dot(A, B)` と `inner_product(A, B)` は同じ演算です。行・列ベクトル同士では共役を取らないスカラー内積、2 次元行列同士では行列積を返します。以前の `inner_product` で求めていた同形行列の要素積の総和は、たとえば 2×3 行列なら `dot(reshape<6, 1>(A), reshape<6, 1>(B))` で求められます。[追加関数の引数と戻り値](./06_numpy_function_implementation_plan.md)
+`dot(A, B)` と `inner_product(A, B)` は同じ値・型を返します。要素型をそろえ、掛け合わせる軸の長さを一致させます。行ベクトルと列ベクトルはどちらも 1 次元として扱います。
+
+| 引数 | 戻り値 |
+|---|---|
+| ベクトル、ベクトル | スカラー内積。複素数は共役を取らずに掛ける |
+| 行列、ベクトル | 行ごとの内積を並べた列ベクトル |
+| ベクトル、行列 | 列ごとの内積を並べた行ベクトル |
+| 行列、行列 | 通常の行列積 |
+
+以前の `inner_product` で求めていた同形行列の要素積の総和は、たとえば 2×3 行列なら `dot(reshape<6, 1>(A), reshape<6, 1>(B))` で求められます。
 
 ---
 
@@ -170,10 +179,10 @@ NumPy との対応は直感的で、次と同じ発想で記述できます。
 
 ---
 
-## 3.9 畳み込み（`sample/convolve.cpp`）
+## 3.9 畳み込み
 
 `numpy.convolve` に相当する1次元畳み込みとして、`convolve_full`, `convolve_same`, `convolve_valid` を使えます。
-`sample/convolve.cpp` と `sample/convolve.py` は、同じ入力で結果を比較できるサンプルです。
+同じ入力で各モードの結果を比較できます。[C++ サンプル](../sample/math_operation.cpp)・[Python サンプル](../sample/math_operation.py)
 
 ```cpp
 auto a = make_DenseMatrix<1, 5>(1.0, 2.0, 3.0, 4.0, 5.0);
@@ -205,3 +214,43 @@ auto valid = convolve_valid(a, v);
 - 2つの引数は同じ向きでなければなりません。
 - `1 x 1` の行列や、行数・列数がともに2以上の行列は、コンパイル時エラーになります。
 - 戻り値は、入力と同じ向きの密行列です。
+
+---
+
+## 3.10 値の判定と制限・差分・累積和
+
+| C++ API | 計算と戻り値 |
+|---|---|
+| `isfinite(x)` | 有限値なら真。複素数は実部と虚部がともに有限なら真 |
+| `isinf(x)` | 正または負の無限大なら真。複素数はいずれかの成分が無限大なら真 |
+| `isnan(x)` | NaN なら真。複素数はいずれかの成分が NaN なら真 |
+| `clip(x, lo, hi)` | 整数・実数の各値を下限 `lo` と上限 `hi` の範囲に収める。上下限は入力の要素と同じ型のスカラー |
+| `diff(A)` / `diff_axis0(A)` | 次の要素から現在の要素を引く。2 次元行列では `diff` は各行、`diff_axis0` は各列で計算し、その方向の長さが 1 減る |
+| `cumsum(A)` | ベクトルでは元の向きの累積和を返す。2 次元行列では行優先順に累積した列ベクトルを返す |
+| `cumsum_axis0(A)` / `cumsum_axis1(A)` | 元の形状を保ち、軸 0 は列ごとに上から下へ、軸 1 は行ごとに左から右へ累積する |
+
+`isfinite`、`isinf`、`isnan` は、スカラーに対しては `bool`、行列に対しては同じ形状のマスク（`unsigned char` の 0 または 1）を返します。マスクはそのまま `where` の条件に使えます。たとえば `where(isfinite(A), A, 0.0)` は `double` 行列の有限値を残し、無限大と NaN をゼロに置き換えます。
+
+行・列ベクトルの差分は、`diff` と `diff_axis0` のどちらも元の向きに沿って計算します。長さが 0 または 1 なら、結果は空の列ベクトル（0×1）です。
+
+```cpp
+auto A = make_DenseMatrix<2, 3>(1, 4, 9, 2, 7, 11);
+auto delta = diff(A);           // [[3, 5], [5, 4]]
+auto total = cumsum_axis1(A);   // [[1, 5, 14], [2, 9, 20]]
+```
+
+---
+
+## 3.11 挿入位置の探索・条件選択・非ゼロ要素の位置
+
+`searchsorted(a, v)` は昇順の密な行・列ベクトル `a` に値 `v` を挿入する位置を 0 始まりで返します。`a` に NaN があれば末尾に並べます。同値が並ぶときは先頭位置、`searchsorted_right(a, v)` はその直後の位置を返します。`v` は `a` と同じ要素型のスカラーまたは行列で、行列を渡すと同じ形状の添字行列が得られます。
+
+```cpp
+auto a = make_DenseMatrix<1, 4>(1, 3, 3, 7);
+auto left = searchsorted(a, 3);          // 1
+auto right = searchsorted_right(a, 3);   // 3
+```
+
+`where(condition, x, y)` は、条件行列の各要素が非ゼロなら `x`、ゼロなら `y` を選び、条件と同じ形状の密行列を返します。`x` と `y` は同じ要素型とし、それぞれスカラーか条件と同じ形状の行列を渡します。
+
+`auto p = nonzero(A);` は、非ゼロ要素の位置を行優先順に集めます。ベクトルなら `p.indices[k]`、2 次元行列なら `(p.rows[k], p.cols[k])` が 0 始まりの位置です。結果の配列では `0 <= k < p.count` の範囲を使います。[C++ サンプル](../sample/matrix_action.cpp)・[Python サンプル](../sample/matrix_action.py)
