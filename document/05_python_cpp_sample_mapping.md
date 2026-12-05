@@ -41,7 +41,8 @@
 | `A[1:4,1:4] = C` | `substitute_part_matrix<1,1>(A, C)` |
 | `np.linalg.norm(C)` | `norm(C)` |
 | `E = C * D`（要素積） | `element_wise_multiply(E, C, D)` |
-| `np.dot(a, b)` | `dot(a, b)` または `inner_product(a, b)` |
+| `np.sum(A * B)`（同じ形状の実数行列） | `inner_product(A, B)` |
+| `np.dot(a, b)` | `dot(a, b)` |
 | `np.searchsorted(a, v)` / `np.searchsorted(a, v, side="right")` | `searchsorted(a, v)` / `searchsorted_right(a, v)` |
 | `np.where(condition, x, y)` | `where(condition, x, y)` |
 | `np.nonzero(A)` | `nonzero(A)`（有効件数は戻り値の `count`） |

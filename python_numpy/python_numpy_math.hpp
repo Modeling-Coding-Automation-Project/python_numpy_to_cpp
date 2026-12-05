@@ -3055,14 +3055,14 @@ inline void for_indices(Args &...args) {
 }
 
 /**
- * @brief Reads a dense or diagonal logical coordinate by value.
+ * @brief Reads a logical coordinate through the matrix's compile-time getter.
  * @tparam Row Zero-based row.
  * @tparam Col Zero-based column.
  * @param a Input matrix.
  * @return The value, including a structural zero.
  */
 template <std::size_t Row, std::size_t Col, class A>
-inline typename A::Value_Complex_Type value_at(const A &a) {
+inline auto value_at(const A &a) -> decltype(a.template get<Row, Col>()) {
   return a.template get<Row, Col>();
 }
 

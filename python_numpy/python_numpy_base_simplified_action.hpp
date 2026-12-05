@@ -431,17 +431,63 @@ inline auto dot(const A &a, const B &b) ->
   return DotOperation::Product<A, B>::compute(a, b);
 }
 
+/* Inner product */
+
+namespace InnerProductOperation {
+
+/** @brief Accumulates corresponding elements in reverse row-major order. */
+struct Accumulate {
+  /** @brief Adds one product using the usual arithmetic promotions. */
+  template <std::size_t Row, std::size_t Col, class T, class A, class B>
+  static void add(T &sum, const A &a, const B &b) {
+    const auto x = NumpyMathDetail::value_at<Row, Col>(a);
+    const auto y = NumpyMathDetail::value_at<Row, Col>(b);
+    using Product = decltype(x * y);
+    const Product term = NumpyMathDetail::multiply<Product>(x, y);
+    sum = static_cast<T>(NumpyMathDetail::add<Product>(sum, term));
+  }
+
+  /** @brief Tests whether any coordinate is nonzero in both operands. */
+  template <std::size_t Row, std::size_t Col, class A, class B>
+  static void add(bool &sum, const A &a, const B &b) {
+    sum = sum || (static_cast<bool>(NumpyMathDetail::value_at<Row, Col>(a)) &&
+                  static_cast<bool>(NumpyMathDetail::value_at<Row, Col>(b)));
+  }
+
+  /** @brief Maps the fixed offset from the last element to a row and column. */
+  template <std::size_t I, class T, class A, class B>
+  static void apply(T &sum, const A &a, const B &b) {
+    constexpr std::size_t index = A::ROWS * A::COLS - 1 - I;
+    add<index / A::COLS, index % A::COLS>(sum, a, b);
+  }
+};
+
+} // namespace InnerProductOperation
+
 /**
- * @brief Computes the same product as dot, with the same result type.
- * @tparam A Left matrix or vector type.
- * @tparam B Right matrix or vector type.
- * @param a Left operand.
- * @param b Right operand.
- * @return The scalar, vector, or matrix returned by dot(a, b).
+ * @brief Sums the products of corresponding elements in two matrices.
+ * @tparam A Left matrix type, which determines the accumulator type.
+ * @tparam B Right matrix type with the same row and column counts as A.
+ * @param a Left operand with real, integer, or boolean elements.
+ * @param b Right operand with real, integer, or boolean elements.
+ * @return A scalar of A::Value_Type. For a boolean left operand, the result
+ * is true if both inputs are nonzero at any one coordinate.
+ * @note Each sum is stored in the left element type. Traversal starts at the
+ * bottom right and proceeds in reverse row-major order. An empty sum is zero.
  */
 template <typename A, typename B>
-inline auto inner_product(const A &a, const B &b) -> decltype(dot(a, b)) {
-  return dot(a, b);
+inline auto inner_product(const A &a, const B &b) -> typename A::Value_Type {
+  static_assert(A::ROWS == B::ROWS && A::COLS == B::COLS,
+                "inner_product requires matching row and column counts.");
+  using Left = typename std::decay<decltype(a.template get<0, 0>())>::type;
+  using Right = typename std::decay<decltype(b.template get<0, 0>())>::type;
+  static_assert(!Base::Matrix::Is_Complex_Type<Left>::value &&
+                    !Base::Matrix::Is_Complex_Type<Right>::value,
+                "inner_product does not support complex elements.");
+  typename A::Value_Type sum{};
+  NumpyMathDetail::for_indices<A::ROWS * A::COLS,
+                               InnerProductOperation::Accumulate>(sum, a, b);
+  return sum;
 }
 
 /* Get */

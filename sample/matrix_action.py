@@ -3,7 +3,7 @@ This script demonstrates basic matrix manipulations using NumPy. It includes:
 - Reshaping a 4x4 matrix into an 8x2 matrix using column-major (Fortran-style) order.
 - Substituting a 3x3 matrix into a submatrix of a 4x4 zero matrix.
 - Finding insertion positions, selecting elements, and listing coordinates.
-- Computing vector and matrix products.
+- Summing element-wise products and computing vector and matrix products.
 """
 from __future__ import annotations
 
@@ -61,6 +61,9 @@ D = np.array([[1, 2, 3],
               [7, 8, 9]])
 E = C * D
 print_matrix("Element-wise product of C and D", E)
+
+# The C++ inner_product sums the products of matching entries in C and D.
+print(f"Sum of element-wise products of C and D = {np.sum(C * D):.5f}")
 
 # Insertion positions before and after equal values
 sorted_values = np.array([1, 3, 3, 7])

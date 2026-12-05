@@ -1385,17 +1385,43 @@ void CheckPythonNumpy<T>::check_python_numpy_base_simplification(void) {
     tester.expect_near(Out.matrix.data, Out_answer.matrix.data, NEAR_LIMIT_STRICT,
         "check element_wise_multiply.");
 
-    /* 内積 */
+    /* 同形行列の対応する要素の積和 */
     auto Out_inner = inner_product(Dense, C_2);
+    static_assert(std::is_same<decltype(Out_inner), T>::value, "inner_product must return a scalar.");
+    tester.expect_near(Out_inner, T(108), NEAR_LIMIT_STRICT, "dense and sparse inner_product");
 
-    Matrix<DefDense, T, 3, 3> Out_inner_answer({
+    const auto matrix_product = dot(Dense, C_2);
+    Matrix<DefDense, T, 3, 3> matrix_product_answer({
         {7, 6, 28},
         {17, 12, 56},
         {33, 14, 92}
         });
+    tester.expect_near(matrix_product.matrix.data, matrix_product_answer.matrix.data, NEAR_LIMIT_STRICT,
+        "dot multiplies the same dense and sparse matrices");
 
-    tester.expect_near(Out_inner.matrix.data, Out_inner_answer.matrix.data, NEAR_LIMIT_STRICT,
-        "check inner_product matrix multiplication.");
+    const auto ones = make_DenseMatrixOnes<int, 2, 3>();
+    const auto fractions = make_DenseMatrix<2, 3>(T(0.75), T(-1), T(0.75), T(2), T(0.75), T(3));
+    static_assert(std::is_same<decltype(inner_product(ones, fractions)), int>::value,
+        "inner_product must use the left element type.");
+    // Each addition stores its result in the integer accumulator.
+    tester.expect_near(inner_product(ones, fractions), 4, 0, "mixed-type rectangular inner_product");
+
+    const T large = (std::numeric_limits<T>::max)();
+    const auto cancellation = make_DenseMatrix<2, 2>(T(1), -large, large, T(0));
+    tester.expect_near(inner_product(cancellation, make_DenseMatrixOnes<T, 2, 2>()), T(1), T(0),
+        "inner_product accumulates in reverse row-major order");
+
+    const auto diagonal = make_DiagMatrix<2>(T(1), T(2));
+    const auto off_diagonal_inf = make_DenseMatrix<2, 2>(T(1), std::numeric_limits<T>::infinity(), T(2), T(3));
+    tester.expect_near(PythonNumpy::isnan(inner_product(diagonal, off_diagonal_inf)), true, 0,
+        "inner_product multiplies off-diagonal zeros by infinity");
+
+    const auto mask = make_DenseMatrix<1, 3>(true, false, true);
+    static_assert(std::is_same<decltype(inner_product(mask, mask)), bool>::value,
+        "a boolean inner_product must return bool.");
+    tester.expect_near(inner_product(mask, mask), true, 0, "overlapping boolean inner_product");
+    tester.expect_near(inner_product(mask, make_DenseMatrix<1, 3>(false, true, false)),
+        false, 0, "disjoint boolean inner_product");
 
     /* std::array, std::vector から変換 */
     std::array<std::array<T, 3>, 2> arr = { {{1.0, 2.0, 3.0}, {4.0, 5.0, 6.0}} };
@@ -6011,7 +6037,6 @@ void CheckPythonNumpy<T>::check_dot(void) {
     expect_matrix(tester, dot(factors, a), {{8, 29, 51}}, "column vector dot matrix");
     expect_matrix(tester, dot(factors.transpose(), a), {{8, 29, 51}}, "row vector dot matrix");
     expect_matrix(tester, dot(a, a.transpose()), {{98, 129}, {129, 174}}, "rectangular matrix multiplication");
-    expect_matrix(tester, inner_product(factors, a), {{8, 29, 51}}, "inner_product vector/matrix alias");
     const DenseMatrix_Type<T, 0, 1> empty;
     tester.expect_near(dot(empty, empty), 0, 0, "empty dot");
     const auto regular = make_DiagMatrix<2>(T(2), T(3));
@@ -6023,7 +6048,7 @@ void CheckPythonNumpy<T>::check_dot(void) {
     tester.expect_near(dot(row, sparse), 11, 0, "sparse vector contraction");
     const auto x = make_DenseMatrix<1, 1>(Complex<T>(1, 2));
     const auto y = make_DenseMatrix<1, 1>(Complex<T>(3, 4));
-    const auto product = inner_product(x, y);
+    const auto product = dot(x, y);
     tester.expect_near(product.real == -5 && product.imag == 10, true, 0, "unconjugated complex dot");
     const auto complex_a = make_DenseMatrix<2, 2>(Complex<T>(0, 1), Complex<T>(2), Complex<T>(3), Complex<T>(4));
     const auto complex_col = make_DenseMatrix<1, 2>(Complex<T>(0, 2), Complex<T>(0, 3));

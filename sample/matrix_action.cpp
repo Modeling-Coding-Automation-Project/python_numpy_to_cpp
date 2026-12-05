@@ -10,7 +10,7 @@
  * - Creating a dense matrix from a sparse matrix.
  * - Substituting a smaller matrix into a larger matrix at a specified position.
  * - Finding insertion positions, selecting elements, and listing coordinates.
- * - Computing vector and matrix products.
+ * - Summing element-wise products and computing vector and matrix products.
  */
 #include <iomanip>
 #include <iostream>
@@ -82,6 +82,10 @@ int main() {
 
   print_matrix("Element-wise product of C and D", E);
 
+  // inner_product sums C(i, j) * D(i, j) over their common shape.
+  std::cout << "Sum of element-wise products of C and D = "
+            << inner_product(C, D) << std::endl;
+
   /* Insertion positions before and after equal values */
   const auto sorted_values = make_DenseMatrix<1, 4>(1, 3, 3, 7);
   std::cout << "Left insertion index = " << searchsorted(sorted_values, 3)
@@ -106,8 +110,7 @@ int main() {
   std::cout << "Squared length of weights = " << dot(weights, weights)
             << std::endl;
 
-  // inner_product(C, weights) is equivalent to dot(C, weights).
-  const auto weighted = inner_product(C, weights);
+  const auto weighted = dot(C, weights);
   print_matrix("C dot weights", weighted);
 
   return 0;
