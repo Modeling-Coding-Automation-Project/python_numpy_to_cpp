@@ -26,8 +26,11 @@
 #include "python_numpy_base_simplification.hpp"
 #include "python_numpy_base_substitution.hpp"
 #include "python_numpy_complex.hpp"
+#include "python_numpy_math.hpp"
 #include "python_numpy_templates.hpp"
+#include "python_numpy_transpose_operation.hpp"
 
+#include <array>
 #include <initializer_list>
 #include <tuple>
 #include <type_traits>
@@ -200,203 +203,245 @@ inline void element_wise_multiply(Out_Type &Out, const In_A_Type &A,
   ElementWiseMultiplyOperation::compute(Out, A, B);
 }
 
-/* Inner product */
+/* Dot product */
 
-namespace InnerProductOperation {
+namespace DotOperation {
 
-template <typename T, bool IsBool> struct InnerProductAccumulator {
-  /**
-   * @brief Accumulates the product of corresponding elements from input
-   * matrices A and B at position (I, J_idx) into the result.
-   *
-   * @tparam T The scalar type for accumulation.
-   * @tparam IsBool Indicates if the scalar type is boolean.
-   */
-  template <typename In_A_Type, typename In_B_Type, std::size_t I,
-            std::size_t J_idx>
-  static void compute(T &result, const In_A_Type &A, const In_B_Type &B) {
-    result += A.template get<I, J_idx>() * B.template get<I, J_idx>();
-  }
-};
+/** @brief Selects matrix multiplication in the given orientations. */
+struct NoTranspose {};
+/** @brief Selects multiplication by a left column vector treated as a row. */
+struct TransposeLeft {};
+/** @brief Selects multiplication by a right row vector treated as a column. */
+struct TransposeRight {};
 
-template <typename T> struct InnerProductAccumulator<T, true> {
-  /**
-   * @brief Specialization of InnerProductAccumulator for boolean scalar types.
-   *
-   * This specialization accumulates the logical OR of the element-wise AND
-   * of corresponding elements from input matrices A and B at position (I,
-   * J_idx) into the result.
-   *
-   * @tparam T The scalar type for accumulation (boolean).
-   */
-  template <typename In_A_Type, typename In_B_Type, std::size_t I,
-            std::size_t J_idx>
-  static void compute(T &result, const In_A_Type &A, const In_B_Type &B) {
-    result = result || (static_cast<bool>(A.template get<I, J_idx>()) &&
-                        static_cast<bool>(B.template get<I, J_idx>()));
-  }
-};
-
-template <typename T, typename In_A_Type, typename In_B_Type, std::size_t M,
-          std::size_t N, std::size_t I, std::size_t J_idx>
-struct Row {
-  /**
-   * @brief Accumulates the product of corresponding elements from input
-   * matrices A and B at position (I, J_idx) into the result, then recursively
-   * processes the previous column index (J_idx - 1).
-   *
-   * @tparam T The scalar type for accumulation.
-   * @tparam In_A_Type Type of the first input matrix.
-   * @tparam In_B_Type Type of the second input matrix.
-   * @tparam M Number of rows in the matrices.
-   * @tparam N Number of columns in the matrices.
-   * @tparam I Current column index.
-   * @tparam J_idx Current row index.
-   *
-   * @param result Reference to the accumulated result.
-   * @param A Reference to the first input matrix.
-   * @param B Reference to the second input matrix.
-   */
-  static void compute(T &result, const In_A_Type &A, const In_B_Type &B) {
-
-    InnerProductAccumulator<
-        typename std::remove_cv<T>::type,
-        std::is_same<typename std::remove_cv<T>::type, bool>::value>::
-        template compute<In_A_Type, In_B_Type, I, J_idx>(result, A, B);
-
-    Row<T, In_A_Type, In_B_Type, M, N, I, (J_idx - 1)>::compute(result, A, B);
-  }
-};
-
-template <typename T, typename In_A_Type, typename In_B_Type, std::size_t M,
-          std::size_t N, std::size_t I>
 /**
- * @brief Specialization of the Column struct for the case when J_idx is 0.
- *
- * This struct provides a static compute function that accumulates the product
- * of elements from two input matrices (A and B) at position <I, 0> into the
- * result.
- *
- * @tparam T The scalar type for accumulation.
- * @tparam In_A_Type Type of the first input container.
- * @tparam In_B_Type Type of the second input container.
- * @tparam M Number of rows (unused in this specialization).
- * @tparam N Number of columns (unused in this specialization).
- * @tparam I Column index for the operation.
- * @tparam 0 Row index (specialized to 0).
+ * @brief Determines the contraction length and orientations from the input
+ * types.
+ * @tparam A Left dense, diagonal, or sparse matrix type.
+ * @tparam B Right matrix type with matching elements and contraction length.
  */
-struct Row<T, In_A_Type, In_B_Type, M, N, I, 0> {
-  static void compute(T &result, const In_A_Type &A, const In_B_Type &B) {
+template <typename A, typename B> struct Shape {
+  static constexpr bool LEFT_VECTOR = A::ROWS == 1 || A::COLS == 1;
+  static constexpr bool RIGHT_VECTOR = B::ROWS == 1 || B::COLS == 1;
+  static constexpr bool TRANSPOSE_LEFT = LEFT_VECTOR && A::COLS == 1;
+  static constexpr bool TRANSPOSE_RIGHT = RIGHT_VECTOR && B::ROWS == 1;
+  static constexpr std::size_t INNER = TRANSPOSE_LEFT ? A::ROWS : A::COLS;
 
-    InnerProductAccumulator<
-        typename std::remove_cv<T>::type,
-        std::is_same<typename std::remove_cv<T>::type, bool>::value>::
-        template compute<In_A_Type, In_B_Type, I, 0>(result, A, B);
-  }
-};
+  static_assert(std::is_same<typename A::Value_Complex_Type,
+                             typename B::Value_Complex_Type>::value,
+                "dot requires matching element types.");
+  static_assert(INNER == (TRANSPOSE_RIGHT ? B::COLS : B::ROWS),
+                "dot requires matching contraction lengths.");
 
-template <typename T, typename In_A_Type, typename In_B_Type, std::size_t M,
-          std::size_t N, std::size_t I_idx>
-struct Column {
-  /**
-   * @brief Performs accumulation by invoking the compute methods of Column and
-   * Row classes.
-   *
-   * This static function calls the compute method of the Column class with
-   * template parameters (T, In_A_Type, In_B_Type, M, N, I_idx, N - 1) and the
-   * compute method of the Row class with template parameters (T, In_A_Type,
-   * In_B_Type, M, N, I_idx - 1).
-   *
-   * @tparam T The scalar type for accumulation.
-   * @tparam In_A_Type Type of the first input.
-   * @tparam In_B_Type Type of the second input.
-   * @tparam M Number of rows.
-   * @tparam N Number of columns.
-   * @tparam I_idx Current column index for computation.
-   * @param result Reference to the accumulated result.
-   * @param A Reference to the first input object.
-   * @param B Reference to the second input object.
-   */
-  static void compute(T &result, const In_A_Type &A, const In_B_Type &B) {
-    Row<T, In_A_Type, In_B_Type, M, N, I_idx, (N - 1)>::compute(result, A, B);
-    Column<T, In_A_Type, In_B_Type, M, N, (I_idx - 1)>::compute(result, A, B);
-  }
-};
-
-template <typename T, typename In_A_Type, typename In_B_Type, std::size_t M,
-          std::size_t N>
-struct Column<T, In_A_Type, In_B_Type, M, N, 0> {
-  static void compute(T &result, const In_A_Type &A, const In_B_Type &B) {
-    Row<T, In_A_Type, In_B_Type, M, N, 0, (N - 1)>::compute(result, A, B);
-  }
+  using Orientation = typename std::conditional<
+      TRANSPOSE_LEFT, TransposeLeft,
+      typename std::conditional<TRANSPOSE_RIGHT, TransposeRight,
+                                NoTranspose>::type>::type;
 };
 
 /**
- * @brief Computes the inner product of two input matrices element-wise.
- *
- * This function template performs an inner product computation on two input
- * objects, `A` and `B`, accumulating the sum of element-wise products. It
- * ensures at compile-time that both input types have the same number of columns
- * and rows using static assertions.
- *
- * @tparam T The scalar type for the result.
- * @tparam In_A_Type Type of the first input object.
- * @tparam In_B_Type Type of the second input object.
- * @param[in] A Constant reference to the first input object.
- * @param[in] B Constant reference to the second input object.
- * @return The inner product of A and B as a scalar of type T.
- *
- * @note The function relies on helper templates `Row` and `Column` to perform
- * the actual computation. The dimensions (rows and cols) are determined at
- * compile-time from `In_A_Type`. Both input types must have matching
- * dimensions.
+ * @brief Multiplies operands through their existing matrix product.
+ * @param a Left operand.
+ * @param b Right operand.
+ * @return The product in the storage format selected by operator*.
  */
-template <typename T, typename In_A_Type, typename In_B_Type>
-inline T compute(const In_A_Type &A, const In_B_Type &B) {
-  static_assert(In_A_Type::ROWS == In_B_Type::ROWS,
-                "In_A_Type::ROWS != In_B_Type::ROWS");
-  static_assert(In_A_Type::COLS == In_B_Type::COLS,
-                "In_A_Type::COLS != In_B_Type::COLS");
-
-  constexpr std::size_t M = In_A_Type::ROWS;
-  constexpr std::size_t N = In_A_Type::COLS;
-
-  T result = static_cast<T>(0);
-
-  Column<T, In_A_Type, In_B_Type, M, N, (M - 1)>::compute(result, A, B);
-
-  return result;
+template <typename A, typename B>
+inline auto matrix_product(const A &a, const B &b, NoTranspose)
+    -> decltype(a * b) {
+  return a * b;
 }
 
-} // namespace InnerProductOperation
+/**
+ * @brief Computes the product with the transpose of the left operand.
+ * @param a Left operand.
+ * @param b Right operand.
+ * @return The product computed directly by the transpose kernel.
+ */
+template <typename A, typename B>
+inline auto matrix_product(const A &a, const B &b, TransposeLeft)
+    -> decltype(ATranspose_mul_B(a, b)) {
+  return ATranspose_mul_B(a, b);
+}
 
 /**
- * @brief Computes the inner product (dot product) of two matrices or arrays.
- *
- * This function calculates the inner product of two input matrices or arrays
- * `A` and `B` by summing the products of their corresponding elements. The
- * input types must have the same number of columns and rows, which is enforced
- * at compile time via static assertions.
+ * @brief Computes the product with the transpose of the right operand.
+ * @param a Left operand.
+ * @param b Right operand.
+ * @return The product computed directly by the transpose kernel.
  */
-template <typename In_A_Type, typename In_B_Type>
-inline auto inner_product(const In_A_Type &A, const In_B_Type &B) ->
-    typename In_A_Type::Value_Type {
+template <typename A, typename B>
+inline auto matrix_product(const A &a, const B &b, TransposeRight)
+    -> decltype(A_mul_BTranspose(a, b)) {
+  return A_mul_BTranspose(a, b);
+}
 
-  static_assert(
-      Base::Matrix::Is_Complex_Type<typename In_A_Type::Value_Type>::value ==
-          false,
-      "Complex types are not supported");
-  static_assert(
-      Base::Matrix::Is_Complex_Type<typename In_B_Type::Value_Type>::value ==
-          false,
-      "Complex types are not supported");
+/**
+ * @brief Accumulates a single product coordinate in ascending index order.
+ * @tparam Row Output row, or zero for a scalar result.
+ * @tparam Col Output column, or zero for a scalar result.
+ * @tparam A Left matrix type.
+ * @tparam B Right matrix type.
+ */
+template <std::size_t Row, std::size_t Col, typename A, typename B>
+struct Contraction {
+  using T = typename A::Value_Complex_Type;
+  using S = Shape<A, B>;
 
-  static_assert(In_A_Type::ROWS == In_B_Type::ROWS,
-                "In_A_Type::ROWS != In_B_Type::ROWS");
-  static_assert(In_A_Type::COLS == In_B_Type::COLS,
-                "In_A_Type::COLS != In_B_Type::COLS");
+  // A diagonal operand contributes only the term at its diagonal.
+  static constexpr std::size_t START = Is_Diag_Matrix<A>::value   ? Row
+                                       : Is_Diag_Matrix<B>::value ? Col
+                                                                  : 0;
+  static constexpr std::size_t COUNT =
+      Is_Diag_Matrix<A>::value || Is_Diag_Matrix<B>::value ? 1 : S::INNER;
 
-  return InnerProductOperation::compute<typename In_A_Type::Value_Type>(A, B);
+  /**
+   * @brief Adds one pair of elements using their compile-time coordinates.
+   * @tparam I Offset into the contraction, starting at zero.
+   * @param a Left operand.
+   * @param b Right operand.
+   * @param[in,out] sum Sum of the products visited so far.
+   */
+  template <std::size_t I> static void apply(const A &a, const B &b, T &sum) {
+    constexpr std::size_t k = START + I;
+    constexpr std::size_t left_row = S::TRANSPOSE_LEFT ? k : Row;
+    constexpr std::size_t left_col = S::TRANSPOSE_LEFT ? Row : k;
+    constexpr std::size_t right_row = S::TRANSPOSE_RIGHT ? Col : k;
+    constexpr std::size_t right_col = S::TRANSPOSE_RIGHT ? k : Col;
+    const T x = NumpyMathDetail::value_at<left_row, left_col>(a);
+    const T y = NumpyMathDetail::value_at<right_row, right_col>(b);
+    sum = NumpyMathDetail::add(sum, NumpyMathDetail::multiply(x, y));
+  }
+
+  /**
+   * @brief Computes the complete contraction at this output coordinate.
+   * @param a Left operand.
+   * @param b Right operand.
+   * @return Sum of the products, or zero for empty vectors.
+   */
+  static T compute(const A &a, const B &b) {
+    T sum{};
+    NumpyMathDetail::for_indices<COUNT, Contraction>(a, b, sum);
+    return sum;
+  }
+};
+
+/**
+ * @brief Selects a matrix result and the arithmetic appropriate to its
+ * elements.
+ * @tparam A Left matrix type.
+ * @tparam B Right matrix type.
+ * @tparam Vectors True when both operands are vectors.
+ */
+template <typename A, typename B,
+          bool Vectors =
+              (Shape<A, B>::LEFT_VECTOR && Shape<A, B>::RIGHT_VECTOR)>
+struct Product {
+  using T = typename A::Value_Complex_Type;
+  using Orientation = typename Shape<A, B>::Orientation;
+  using Result = decltype(matrix_product(
+      std::declval<const A &>(), std::declval<const B &>(), Orientation{}));
+
+  /**
+   * @brief Computes a floating-point or complex product with the existing
+   * kernel.
+   * @param a Left operand.
+   * @param b Right operand.
+   * @return Product in the kernel's original storage format.
+   */
+  static Result compute(const A &a, const B &b, std::false_type) {
+    return matrix_product(a, b, Orientation{});
+  }
+
+  /**
+   * @brief Writes one integer or boolean product directly to its stored
+   * position.
+   * @tparam Row Logical output row.
+   * @tparam Col Logical output column.
+   * @tparam Index Position in the stored output values.
+   * @param[out] result Matrix receiving this element.
+   * @param a Left operand.
+   * @param b Right operand.
+   */
+  template <std::size_t Row, std::size_t Col, std::size_t Index>
+  static void apply(Result &result, const A &a, const B &b) {
+    NumpyMathDetail::write_stored<Row, Col, Index>(
+        result, Contraction<Row, Col, A, B>::compute(a, b));
+  }
+
+  /**
+   * @brief Computes stored coordinates with modular integer or boolean
+   * arithmetic.
+   * @param a Left operand.
+   * @param b Right operand.
+   * @return Product with the same storage format as the existing matrix kernel.
+   */
+  static Result compute(const A &a, const B &b, std::true_type) {
+    Result result;
+    NumpyMathDetail::visit_stored<Product>(result, a, b);
+    return result;
+  }
+
+  /**
+   * @brief Dispatches to the product for the element type.
+   * @param a Left operand.
+   * @param b Right operand.
+   * @return Matrix product.
+   */
+  static Result compute(const A &a, const B &b) {
+    return compute(a, b, std::is_integral<T>{});
+  }
+};
+
+/**
+ * @brief Returns a scalar for two row or column vectors.
+ * @tparam A Left vector type.
+ * @tparam B Right vector type.
+ */
+template <typename A, typename B> struct Product<A, B, true> {
+  using Result = typename A::Value_Complex_Type;
+
+  /**
+   * @brief Contracts two vectors without conjugating complex values.
+   * @param a Left vector.
+   * @param b Right vector of the same length.
+   * @return The scalar sum of products.
+   */
+  static Result compute(const A &a, const B &b) {
+    return Contraction<0, 0, A, B>::compute(a, b);
+  }
+};
+
+} // namespace DotOperation
+
+/**
+ * @brief Computes the NumPy dot product of vectors or two-dimensional matrices.
+ * @tparam A Left dense, diagonal, or sparse matrix type.
+ * @tparam B Right matrix type with matching element type and contraction
+ * length.
+ * @param a Left operand.
+ * @param b Right operand.
+ * @return A scalar for two vectors, a column for matrix-vector, a row for
+ * vector-matrix, or the matrix product for two matrices.
+ * @note Row and column vectors of equal length can be combined in either
+ * orientation. Complex products use both operands without conjugation.
+ */
+template <typename A, typename B>
+inline auto dot(const A &a, const B &b) ->
+    typename DotOperation::Product<A, B>::Result {
+  return DotOperation::Product<A, B>::compute(a, b);
+}
+
+/**
+ * @brief Computes the same product as dot, with the same result type.
+ * @tparam A Left matrix or vector type.
+ * @tparam B Right matrix or vector type.
+ * @param a Left operand.
+ * @param b Right operand.
+ * @return The scalar, vector, or matrix returned by dot(a, b).
+ */
+template <typename A, typename B>
+inline auto inner_product(const A &a, const B &b) -> decltype(dot(a, b)) {
+  return dot(a, b);
 }
 
 /* Get */
@@ -1952,6 +1997,471 @@ inline auto norm(const Matrix_Type &matrix) ->
 
   return NormalizationOperation::Normalizer<Matrix_Type, Is_Complex_Type_>()
       .norm(matrix);
+}
+
+/* Search sorted vectors */
+
+namespace SearchSortedOperation {
+
+/**
+ * @brief Selects the first possible insertion position among equal entries.
+ */
+struct Left {
+  /**
+   * @brief Checks whether an entry is strictly below the query.
+   * @tparam T Ordered element or NaN rank type.
+   * @param entry Value at the midpoint of the current interval.
+   * @param value Query value.
+   * @return True if the insertion position follows the midpoint.
+   */
+  template <typename T> static bool compare(T entry, T value) {
+    return entry < value;
+  }
+};
+
+/** @brief Selects the insertion position immediately after equal entries. */
+struct Right {
+  /**
+   * @brief Checks whether an entry precedes or equals the query.
+   * @tparam T Ordered element or NaN rank type.
+   * @param entry Value at the midpoint of the current interval.
+   * @param value Query value.
+   * @return True if the insertion position follows the midpoint.
+   */
+  template <typename T> static bool compare(T entry, T value) {
+    return entry <= value;
+  }
+};
+
+/**
+ * @brief Compares integer entries directly with a single query value.
+ * @tparam Side Lower-bound or upper-bound comparison.
+ * @tparam T Element type shared by the vector and query.
+ * @tparam Floating Selects the NaN-aware specialization for floating point.
+ */
+template <typename Side, typename T,
+          bool Floating = std::is_floating_point<T>::value>
+struct QueryOrder {
+  T value; ///< Value used in each midpoint comparison.
+
+  /**
+   * @brief Tests whether the integer midpoint precedes the insertion index.
+   * @param entry Value at the midpoint.
+   * @return The comparison selected by Side.
+   */
+  bool advance(T entry) const { return Side::compare(entry, value); }
+};
+
+/**
+ * @brief Ranks NaNs after all numeric values and caches the query's rank.
+ * @tparam Side Lower-bound or upper-bound comparison.
+ * @tparam T Floating-point element type.
+ */
+template <typename Side, typename T> struct QueryOrder<Side, T, true> {
+  /**
+   * @brief Classifies a floating-point query once for the entire search.
+   * @param query Value whose insertion index is requested.
+   */
+  explicit QueryOrder(T query)
+      : value(query), value_is_nan(PythonNumpy::isnan(query)) {}
+
+  /**
+   * @brief Compares numeric values or their NaN ranks.
+   * @param entry Value at the midpoint.
+   * @return True when the insertion position follows this entry.
+   */
+  bool advance(T entry) const {
+    const bool entry_is_nan = PythonNumpy::isnan(entry);
+    if (entry_is_nan || value_is_nan) {
+      return Side::compare(entry_is_nan, value_is_nan);
+    }
+    return Side::compare(entry, value);
+  }
+
+private:
+  T value;
+  bool value_is_nan;
+};
+
+/**
+ * @brief Reads a midpoint from a dense row vector.
+ * @tparam Sorted Dense vector type.
+ * @param sorted Ascending search values.
+ * @param index Logical vector index.
+ * @return The element at the index, by value for boolean storage as well.
+ */
+template <typename Sorted>
+inline auto element(const Sorted &sorted, std::size_t index, std::true_type) ->
+    typename Sorted::Value_Complex_Type {
+  return sorted.matrix.data[index][0];
+}
+
+/**
+ * @brief Reads a midpoint from a dense column vector.
+ * @tparam Sorted Dense vector type.
+ * @param sorted Ascending search values.
+ * @param index Logical vector index.
+ * @return The element at the index.
+ */
+template <typename Sorted>
+inline auto element(const Sorted &sorted, std::size_t index, std::false_type) ->
+    typename Sorted::Value_Complex_Type {
+  return sorted.matrix.data[0][index];
+}
+
+/**
+ * @brief Bisects a half-open search interval with a fixed length.
+ * @tparam Length Number of elements in the remaining interval.
+ * @note Only the start index and the selected half depend on input data.
+ * Instantiations for intervals of equal length share the same function.
+ */
+template <std::size_t Length> struct Interval {
+  /**
+   * @brief Searches the half containing the requested insertion position.
+   * @tparam Sorted Dense vector type.
+   * @tparam Order Comparison specialized for the query type and side.
+   * @param sorted Ascending search values.
+   * @param first Index of the first element in this interval.
+   * @param order Prepared comparison for this query.
+   * @return An insertion index in the closed range from first to first +
+   * Length.
+   */
+  template <typename Sorted, typename Order>
+  static std::size_t find(const Sorted &sorted, std::size_t first,
+                          const Order &order) {
+    constexpr std::size_t half = Length / 2;
+    const std::size_t mid = first + half;
+    const auto entry =
+        element(sorted, mid, std::integral_constant<bool, Sorted::ROWS == 1>{});
+    if (order.advance(entry)) {
+      return Interval<Length - half - 1>::find(sorted, mid + 1, order);
+    }
+    return Interval<half>::find(sorted, first, order);
+  }
+};
+
+/** @brief Terminates bisection at an empty interval. */
+template <> struct Interval<0> {
+  /**
+   * @brief Returns the insertion index without reading the input.
+   * @tparam Sorted Dense vector type.
+   * @tparam Order Comparison specialized for the query type and side.
+   * @param first Only insertion index in the empty interval.
+   * @return The index first.
+   */
+  template <typename Sorted, typename Order>
+  static std::size_t find(const Sorted &, std::size_t first, const Order &) {
+    return first;
+  }
+};
+
+/**
+ * @brief Finds the insertion position of a scalar query.
+ * @tparam Side Lower-bound or upper-bound comparison.
+ * @tparam T Element type shared by the vector and query.
+ * @tparam M Number of rows in the sorted vector.
+ * @tparam N Number of columns in the sorted vector.
+ * @param sorted Ascending dense vector, with NaNs at the end.
+ * @param value Query value.
+ * @return An insertion index from zero to the vector length.
+ */
+template <typename Side, typename T, std::size_t M, std::size_t N>
+inline std::size_t search(const Matrix<DefDense, T, M, N> &sorted,
+                          const T &value) {
+  static_assert(M == 1 || N == 1, "searchsorted requires a sorted vector.");
+  static_assert(std::is_arithmetic<T>::value,
+                "searchsorted requires real or integer values.");
+  return Interval<M * N>::find(sorted, 0, QueryOrder<Side, T>{value});
+}
+
+/**
+ * @brief Finds the insertion position for each element of a query matrix.
+ * @tparam Side Lower-bound or upper-bound comparison.
+ * @tparam T Element type shared by the vector and queries.
+ * @tparam M Number of rows in the sorted vector.
+ * @tparam N Number of columns in the sorted vector.
+ * @tparam Queries Dense, diagonal, or sparse query matrix type.
+ * @param sorted Ascending dense vector, with NaNs at the end.
+ * @param v Matrix of query values.
+ * @return A dense index matrix with the shape of v.
+ */
+template <typename Side, typename T, std::size_t M, std::size_t N,
+          typename Queries>
+inline auto search(const Matrix<DefDense, T, M, N> &sorted, const Queries &v)
+    -> DenseMatrix_Type<std::size_t, Queries::ROWS, Queries::COLS> {
+  static_assert(std::is_same<T, typename Queries::Value_Complex_Type>::value,
+                "searchsorted requires matching element types.");
+  return NumpyMathDetail::map_dense<std::size_t>(
+      v, [&](const T &value) { return search<Side>(sorted, value); });
+}
+
+} // namespace SearchSortedOperation
+
+/**
+ * @brief Finds the first position where each query can be inserted in order.
+ * @tparam Sorted Dense row or column vector type.
+ * @tparam Query Scalar or matrix of the same element type as Sorted.
+ * @param sorted Ascending search values, with NaNs at the end.
+ * @param v Query value or matrix of query values.
+ * @return A zero-based index or a dense index matrix with the shape of v.
+ */
+template <typename Sorted, typename Query>
+inline auto searchsorted(const Sorted &sorted, const Query &v)
+    -> decltype(SearchSortedOperation::search<SearchSortedOperation::Left>(
+        sorted, v)) {
+  return SearchSortedOperation::search<SearchSortedOperation::Left>(sorted, v);
+}
+
+/**
+ * @brief Finds the insertion position immediately after equal entries.
+ * @tparam Sorted Dense row or column vector type.
+ * @tparam Query Scalar or matrix of the same element type as Sorted.
+ * @param sorted Ascending search values, with NaNs at the end.
+ * @param v Query value or matrix of query values.
+ * @return A zero-based index or a dense index matrix with the shape of v.
+ */
+template <typename Sorted, typename Query>
+inline auto searchsorted_right(const Sorted &sorted, const Query &v)
+    -> decltype(SearchSortedOperation::search<SearchSortedOperation::Right>(
+        sorted, v)) {
+  return SearchSortedOperation::search<SearchSortedOperation::Right>(sorted, v);
+}
+
+/* Conditional selection */
+
+namespace WhereOperation {
+
+/**
+ * @brief Supplies a scalar choice at every coordinate of a condition matrix.
+ * @tparam Operand Scalar choice type.
+ * @tparam M Number of rows in the condition.
+ * @tparam N Number of columns in the condition.
+ */
+template <typename Operand, std::size_t M, std::size_t N> struct Choice {
+  using Value = Operand;
+
+  /**
+   * @brief Reads the broadcast scalar at a compile-time coordinate.
+   * @tparam Row Logical row.
+   * @tparam Col Logical column.
+   * @param operand Scalar value shared by all positions.
+   * @return The scalar choice.
+   */
+  template <std::size_t Row, std::size_t Col>
+  static const Value &get(const Operand &operand) {
+    return operand;
+  }
+};
+
+/**
+ * @brief Supplies a matrix choice with the same shape as the condition.
+ * @tparam C Storage tag of the matrix.
+ * @tparam T Matrix element type.
+ * @tparam R First dimension of the matrix type.
+ * @tparam K Second dimension parameter of the matrix type.
+ * @tparam S Sparse pattern, where applicable.
+ * @tparam M Number of rows in the condition.
+ * @tparam N Number of columns in the condition.
+ */
+template <typename C, typename T, std::size_t R, std::size_t K, typename S,
+          std::size_t M, std::size_t N>
+struct Choice<Matrix<C, T, R, K, S>, M, N> {
+  using Input = Matrix<C, T, R, K, S>;
+  using Value = T;
+  static_assert(Input::ROWS == M && Input::COLS == N,
+                "where requires arrays with the same shape as the condition.");
+
+  /**
+   * @brief Reads the matrix choice at its compile-time coordinate.
+   * @tparam Row Logical row.
+   * @tparam Col Logical column.
+   * @param operand Matrix supplying selected values.
+   * @return The stored value or zero for a structurally absent entry.
+   */
+  template <std::size_t Row, std::size_t Col>
+  static Value get(const Input &operand) {
+    return NumpyMathDetail::value_at<Row, Col>(operand);
+  }
+};
+
+/** @brief Writes one selected value when visiting a dense result coordinate. */
+struct Select {
+  /**
+   * @brief Resolves the condition and reads only the chosen operand.
+   * @tparam Row Output row.
+   * @tparam Col Output column.
+   * @tparam Index Stored element index.
+   * @tparam Out Dense output matrix type.
+   * @tparam Condition Condition matrix type.
+   * @tparam X Type of the true choice.
+   * @tparam Y Type of the false choice.
+   * @param out Matrix receiving the selected value.
+   * @param condition Matrix containing the truth values.
+   * @param x Scalar or matrix used at nonzero conditions.
+   * @param y Scalar or matrix used at zero conditions.
+   */
+  template <std::size_t Row, std::size_t Col, std::size_t Index, typename Out,
+            typename Condition, typename X, typename Y>
+  static void apply(Out &out, const Condition &condition, const X &x,
+                    const Y &y) {
+    using TrueChoice = Choice<X, Out::ROWS, Out::COLS>;
+    using FalseChoice = Choice<Y, Out::ROWS, Out::COLS>;
+    const bool selected = NumpyMathDetail::nonzero_value(
+        NumpyMathDetail::value_at<Row, Col>(condition));
+    NumpyMathDetail::write_stored<Row, Col, Index>(
+        out, selected ? TrueChoice::template get<Row, Col>(x)
+                      : FalseChoice::template get<Row, Col>(y));
+  }
+};
+
+} // namespace WhereOperation
+
+/**
+ * @brief Selects an element from x or y at every coordinate of a condition.
+ * @tparam Condition Dense, diagonal, or sparse condition matrix type.
+ * @tparam X Scalar or matrix type of the true choice.
+ * @tparam Y Scalar or matrix type of the false choice.
+ * @param condition Matrix whose nonzero entries select x.
+ * @param x Scalar or same-shaped matrix selected at nonzero entries.
+ * @param y Scalar or same-shaped matrix selected at zero entries.
+ * @return A dense matrix of the same shape as the condition, with the common
+ * element type of x and y.
+ */
+template <typename Condition, typename X, typename Y>
+inline auto
+where(const Condition &condition, const X &x, const Y &y) -> DenseMatrix_Type<
+    typename WhereOperation::Choice<X, Condition::ROWS, Condition::COLS>::Value,
+    Condition::ROWS, Condition::COLS> {
+  using XChoice = WhereOperation::Choice<X, Condition::ROWS, Condition::COLS>;
+  using YChoice = WhereOperation::Choice<Y, Condition::ROWS, Condition::COLS>;
+  using T = typename XChoice::Value;
+  static_assert(std::is_same<T, typename YChoice::Value>::value,
+                "where requires matching element types for x and y.");
+  DenseMatrix_Type<T, Condition::ROWS, Condition::COLS> result;
+  NumpyMathDetail::visit_stored<WhereOperation::Select>(result, condition, x,
+                                                        y);
+  return result;
+}
+
+/* Nonzero coordinates */
+
+/**
+ * @brief Fixed storage for nonzero positions of a row or column vector.
+ * @tparam Capacity Maximum number of entries that the input can store.
+ */
+template <std::size_t Capacity> struct NonzeroVectorResult {
+  std::array<std::size_t, Capacity> indices; ///< Indices in ascending order.
+  std::size_t count; ///< Number of valid entries at the start of indices.
+};
+
+/**
+ * @brief Fixed storage for nonzero matrix coordinates in row-major order.
+ * @tparam Capacity Maximum number of entries that the input can store.
+ */
+template <std::size_t Capacity> struct NonzeroMatrixResult {
+  std::array<std::size_t, Capacity> rows; ///< Row of each recorded coordinate.
+  std::array<std::size_t, Capacity>
+      cols;          ///< Column of each recorded coordinate.
+  std::size_t count; ///< Number of valid coordinate pairs.
+};
+
+namespace NonzeroOperation {
+
+/**
+ * @brief Records the nonzero position of a row or column vector.
+ * @tparam C Maximum number of indices.
+ * @param result Result with space for the current input element.
+ * @param row Logical row, zero for a row vector.
+ * @param col Logical column, zero for a column vector.
+ */
+template <std::size_t C>
+inline void append(NonzeroVectorResult<C> &result, std::size_t row,
+                   std::size_t col) {
+  result.indices[result.count++] = row + col;
+}
+
+/**
+ * @brief Records the row and column of a nonzero matrix element.
+ * @tparam C Maximum number of coordinate pairs.
+ * @param result Result with space for the current input element.
+ * @param row Logical row.
+ * @param col Logical column.
+ */
+template <std::size_t C>
+inline void append(NonzeroMatrixResult<C> &result, std::size_t row,
+                   std::size_t col) {
+  result.rows[result.count] = row;
+  result.cols[result.count] = col;
+  ++result.count;
+}
+
+/**
+ * @brief Computes the fixed capacity needed for dense input.
+ * @tparam A Input matrix type.
+ * @tparam Storage Storage tag selecting the capacity calculation.
+ */
+template <typename A, typename Storage = typename A::Matrix_Type>
+struct Capacity : std::integral_constant<std::size_t, A::ROWS * A::COLS> {};
+
+/**
+ * @brief Uses the number of diagonal entries as the result capacity.
+ * @tparam A Diagonal input matrix type.
+ */
+template <typename A>
+struct Capacity<A, DefDiag> : std::integral_constant<std::size_t, A::ROWS> {};
+
+/**
+ * @brief Uses the number of CSR values as the result capacity.
+ * @tparam A Sparse input matrix type.
+ */
+template <typename A>
+struct Capacity<A, DefSparse>
+    : std::integral_constant<std::size_t, A::NumberOfValues> {};
+
+/**
+ * @brief Selects one vector index or two matrix coordinates per match.
+ * @tparam A Input matrix type providing shape and capacity.
+ */
+template <typename A>
+using Result =
+    typename std::conditional<A::ROWS == 1 || A::COLS == 1,
+                              NonzeroVectorResult<Capacity<A>::value>,
+                              NonzeroMatrixResult<Capacity<A>::value>>::type;
+
+/** @brief Tests stored elements and records their nonzero coordinates. */
+struct Collect {
+  /**
+   * @brief Appends one stored coordinate when its actual value is nonzero.
+   * @tparam Row Logical row.
+   * @tparam Col Logical column.
+   * @tparam Index Index in the storage of the input matrix.
+   * @tparam A Input matrix type.
+   * @param input Matrix supplying the value to test.
+   * @param result Fixed-capacity index buffer and its current count.
+   */
+  template <std::size_t Row, std::size_t Col, std::size_t Index, typename A>
+  static void apply(const A &input, Result<A> &result) {
+    if (NumpyMathDetail::nonzero_value(
+            NumpyMathDetail::read_stored<Row, Col, Index>(input))) {
+      append(result, Row, Col);
+    }
+  }
+};
+
+} // namespace NonzeroOperation
+
+/**
+ * @brief Collects the coordinates of all nonzero values in row-major order.
+ * @tparam A Dense, diagonal, or sparse vector or matrix type.
+ * @param input Matrix whose stored values are tested for a nonzero component.
+ * @return A fixed-capacity result. Vectors provide indices and matrices provide
+ * rows and cols. The first count entries are valid.
+ */
+template <typename A>
+inline auto nonzero(const A &input) -> NonzeroOperation::Result<A> {
+  NonzeroOperation::Result<A> result{};
+  NumpyMathDetail::visit_stored<NonzeroOperation::Collect>(input, result);
+  return result;
 }
 
 } // namespace PythonNumpy

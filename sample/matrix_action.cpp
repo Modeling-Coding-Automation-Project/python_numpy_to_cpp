@@ -9,14 +9,32 @@
  * - Substituting values from a dense matrix into a sparse matrix.
  * - Creating a dense matrix from a sparse matrix.
  * - Substituting a smaller matrix into a larger matrix at a specified position.
+ * - Finding insertion positions, selecting elements, and listing coordinates.
+ * - Computing vector and matrix products.
  */
+#include <iomanip>
 #include <iostream>
 
 #include "python_numpy.hpp"
 
 using namespace PythonNumpy;
 
+template <typename MatrixType>
+void print_matrix(const char *label, const MatrixType &matrix) {
+  std::cout << label << " =\n";
+  for (std::size_t i = 0; i < matrix.rows(); ++i) {
+    for (std::size_t j = 0; j < matrix.cols(); ++j) {
+      if (j > 0) {
+        std::cout << ' ';
+      }
+      std::cout << matrix(i, j);
+    }
+    std::cout << '\n';
+  }
+}
+
 int main() {
+  std::cout << std::fixed << std::setprecision(5);
 
   /* Reshape */
   auto A = make_DenseMatrix<4, 4>(16, 2, 3, 13, 5, 11, 10, 8, 9, 7, 6, 12, 4,
@@ -24,27 +42,13 @@ int main() {
 
   auto B = reshape<8, 2>(A);
 
-  std::cout << "B = " << std::endl;
-  for (size_t i = 0; i < B.rows(); ++i) {
-    for (size_t j = 0; j < B.cols(); ++j) {
-      std::cout << B(i, j) << " ";
-    }
-    std::cout << std::endl;
-  }
-  std::cout << std::endl;
+  print_matrix("B", B);
 
   /* Update reshaped matrix */
   A = make_DenseMatrix<4, 4>(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
   update_reshaped_matrix(B, A);
 
-  std::cout << "B = " << std::endl;
-  for (size_t i = 0; i < B.rows(); ++i) {
-    for (size_t j = 0; j < B.cols(); ++j) {
-      std::cout << B(i, j) << " ";
-    }
-    std::cout << std::endl;
-  }
-  std::cout << std::endl;
+  print_matrix("B after update", B);
 
   /* Substitute */
   auto A_s = make_DenseMatrix<3, 3>(10.0, 20.0, 30.0, 50.0, 40.0, 60.0, 90.0,
@@ -59,30 +63,16 @@ int main() {
   substitute_matrix(C, A_s);
   auto C_dense = C.create_dense();
 
-  std::cout << "C = " << std::endl;
-  for (size_t i = 0; i < C_dense.rows(); ++i) {
-    for (size_t j = 0; j < C_dense.cols(); ++j) {
-      std::cout << C_dense(i, j) << " ";
-    }
-    std::cout << std::endl;
-  }
-  std::cout << std::endl;
+  print_matrix("C", C_dense);
 
   /* Substitute small matrix to large matrix */
   substitute_part_matrix<1, 1>(A, C);
 
-  std::cout << "A = " << std::endl;
-  for (size_t i = 0; i < A.rows(); ++i) {
-    for (size_t j = 0; j < A.cols(); ++j) {
-      std::cout << A(i, j) << " ";
-    }
-    std::cout << std::endl;
-  }
-  std::cout << std::endl;
+  print_matrix("A after substitution", A);
 
   /* Norm */
   auto C_norm = norm(C);
-  std::cout << "Norm of C = " << C_norm << std::endl;
+  std::cout << "Frobenius norm of C = " << C_norm << std::endl;
 
   /* element-wise multiplication */
   auto D = make_DenseMatrix<3, 3>(1, 2, 3, 4, 5, 6, 7, 8, 9);
@@ -90,14 +80,35 @@ int main() {
 
   element_wise_multiply(E, C_dense, D);
 
-  std::cout << "E = " << std::endl;
-  for (size_t i = 0; i < E.rows(); ++i) {
-    for (size_t j = 0; j < E.cols(); ++j) {
-      std::cout << E(i, j) << " ";
-    }
-    std::cout << std::endl;
+  print_matrix("Element-wise product of C and D", E);
+
+  /* Insertion positions before and after equal values */
+  const auto sorted_values = make_DenseMatrix<1, 4>(1, 3, 3, 7);
+  std::cout << "Left insertion index = " << searchsorted(sorted_values, 3)
+            << std::endl;
+  std::cout << "Right insertion index = "
+            << searchsorted_right(sorted_values, 3) << std::endl;
+
+  /* Replace zeros in C with -1 */
+  const auto filled = where(C, C, -1.0);
+  print_matrix("Filled C", filled);
+
+  /* Nonzero coordinates of C in row-major order */
+  const auto positions = nonzero(C);
+  std::cout << "Nonzero coordinates of C =" << std::endl;
+  for (size_t i = 0; i < positions.count; ++i) {
+    std::cout << "(" << positions.rows[i] << ", " << positions.cols[i] << ")"
+              << std::endl;
   }
-  std::cout << std::endl;
+
+  /* Vector dot product and matrix-vector product */
+  const auto weights = make_DenseMatrix<3, 1>(1.0, 2.0, 3.0);
+  std::cout << "Squared length of weights = " << dot(weights, weights)
+            << std::endl;
+
+  // inner_product(C, weights) is equivalent to dot(C, weights).
+  const auto weighted = inner_product(C, weights);
+  print_matrix("C dot weights", weighted);
 
   return 0;
 }
