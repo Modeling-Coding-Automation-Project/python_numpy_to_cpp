@@ -7,6 +7,10 @@
 #include "python_numpy_augmented_matrix.hpp"
 #include "python_numpy_base.hpp"
 
+#include <cstdint>
+#include <limits>
+#include <type_traits>
+
 namespace PythonNumpy {
 
 /* Constants */
@@ -3019,6 +3023,768 @@ inline auto tanh(
   TanhAugmentedMatrixAction::compute(augmented_matrix.matrix, result.matrix);
 
   return result;
+}
+
+namespace NumpyMathDetail {
+
+// Read a logical row in ascending column order. A sparse row cursor visits
+// each stored index at most once, even when several columns are skipped.
+template <class A, class Storage = typename A::Matrix_Type> class RowReader;
+
+template <class A> class RowReader<A, DefDense> {
+  const A &input;
+  std::size_t row;
+
+public:
+  RowReader(const A &a, std::size_t r) : input(a), row(r) {}
+  typename A::Value_Complex_Type get(std::size_t col) const {
+    return input.matrix.data[col][row];
+  }
+};
+
+template <class A> class RowReader<A, DefDiag> {
+  const A &input;
+  std::size_t row;
+
+public:
+  RowReader(const A &a, std::size_t r) : input(a), row(r) {}
+  typename A::Value_Complex_Type get(std::size_t col) const {
+    using T = typename A::Value_Complex_Type;
+    return row == col ? static_cast<T>(input.matrix.data[row]) : T{};
+  }
+};
+
+template <class A> class RowReader<A, DefSparse> {
+  using Pointers =
+      CSRPointersFromSparseAvailable<typename A::SparseAvailable_Type>;
+  using Indices =
+      CSRIndicesFromSparseAvailable<typename A::SparseAvailable_Type>;
+  const A &input;
+  std::size_t index;
+  const std::size_t end;
+
+public:
+  RowReader(const A &a, std::size_t row)
+      : input(a), index(Pointers::list[row]), end(Pointers::list[row + 1]) {}
+  typename A::Value_Complex_Type get(std::size_t col) {
+    for (; index < end && Indices::list[index] < col; ++index) {
+    }
+    if (index < end && Indices::list[index] == col) {
+      return input.matrix.values[index++];
+    }
+    return typename A::Value_Complex_Type{};
+  }
+};
+
+template <class A>
+inline typename A::Value_Complex_Type value_at(const A &a, std::size_t row,
+                                               std::size_t col) {
+  return RowReader<A>(a, row).get(col);
+}
+
+// Read by value so this traversal also works with vector<bool>'s proxy.
+template <class T, std::size_t M, std::size_t N, class F>
+inline void visit_stored(const Matrix<DefDense, T, M, N> &a, F f) {
+  for (std::size_t r = 0; r < M; ++r) {
+    for (std::size_t c = 0; c < N; ++c) {
+      f(r, c, r * N + c, static_cast<T>(a.matrix.data[c][r]));
+    }
+  }
+}
+
+template <class T, std::size_t M, class F>
+inline void visit_stored(const Matrix<DefDiag, T, M> &a, F f) {
+  for (std::size_t i = 0; i < M; ++i) {
+    f(i, i, i, static_cast<T>(a.matrix.data[i]));
+  }
+}
+
+template <class T, std::size_t M, std::size_t N, class S, class F>
+inline void visit_stored(const Matrix<DefSparse, T, M, N, S> &a, F f) {
+  using Pointers = CSRPointersFromSparseAvailable<S>;
+  using Indices = CSRIndicesFromSparseAvailable<S>;
+  for (std::size_t r = 0; r < M; ++r) {
+    for (std::size_t i = Pointers::list[r]; i < Pointers::list[r + 1]; ++i) {
+      f(r, Indices::list[i], i, static_cast<T>(a.matrix.values[i]));
+    }
+  }
+}
+
+template <class T, std::size_t M, std::size_t N>
+inline void write_stored(Matrix<DefDense, T, M, N> &out, std::size_t row,
+                         std::size_t col, std::size_t, T value) {
+  out.matrix.data[col][row] = value;
+}
+
+template <class T, std::size_t M>
+inline void write_stored(Matrix<DefDiag, T, M> &out, std::size_t, std::size_t,
+                         std::size_t index, T value) {
+  out.matrix.data[index] = value;
+}
+
+template <class T, std::size_t M, std::size_t N, class S>
+inline void write_stored(Matrix<DefSparse, T, M, N, S> &out, std::size_t,
+                         std::size_t, std::size_t index, T value) {
+  out.matrix.values[index] = value;
+}
+
+template <class T>
+inline
+    typename std::enable_if<std::is_same<T, float>::value, std::uint32_t>::type
+    magnitude_bits(T x) {
+  static_assert(std::numeric_limits<T>::is_iec559 &&
+                    sizeof(T) == sizeof(std::uint32_t) &&
+                    std::numeric_limits<T>::digits == 24,
+                "float classification requires IEEE 754 binary32.");
+  return Base::Math::bitcast_u32(x) & 0x7fffffffu;
+}
+
+template <class T>
+inline
+    typename std::enable_if<std::is_same<T, double>::value, std::uint64_t>::type
+    magnitude_bits(T x) {
+  static_assert(std::numeric_limits<T>::is_iec559 &&
+                    sizeof(T) == sizeof(std::uint64_t) &&
+                    std::numeric_limits<T>::digits == 53,
+                "double classification requires IEEE 754 binary64.");
+  return Base::Math::bitcast_u64(x) & 0x7fffffffffffffffULL;
+}
+
+template <class T>
+inline typename std::enable_if<std::is_integral<T>::value, bool>::type
+nonzero_value(T x) {
+  return x != 0;
+}
+template <class T>
+inline auto nonzero_value(T x) -> decltype(magnitude_bits(x) != 0) {
+  return magnitude_bits(x) != 0;
+}
+template <class T> inline bool nonzero_value(const Complex<T> &x) {
+  return nonzero_value(x.real) || nonzero_value(x.imag);
+}
+
+// Use unsigned arithmetic at least as wide as unsigned int so the usual
+// integer promotions cannot turn a narrow unsigned product into signed int.
+template <class T> struct Modular {
+  using U = typename std::make_unsigned<T>::type;
+  using Work = typename std::common_type<U, unsigned int>::type;
+  static_assert(!std::is_signed<T>::value ||
+                    (std::numeric_limits<T>::min)() +
+                            (std::numeric_limits<T>::max)() <
+                        0,
+                "Signed modular arithmetic requires two's complement.");
+  static T from_bits(Work value) {
+    const U bits = static_cast<U>(value);
+    if (std::is_signed<T>::value &&
+        bits > static_cast<U>((std::numeric_limits<T>::max)())) {
+      const T complement = static_cast<T>(static_cast<U>(~bits));
+      return static_cast<T>(-1 - complement);
+    }
+    return static_cast<T>(bits);
+  }
+  static Work widen(T x) { return static_cast<Work>(static_cast<U>(x)); }
+};
+
+template <class T>
+inline typename std::enable_if<std::is_integral<T>::value, T>::type add(T a,
+                                                                        T b) {
+  return Modular<T>::from_bits(Modular<T>::widen(a) + Modular<T>::widen(b));
+}
+template <class T>
+inline typename std::enable_if<std::is_integral<T>::value, T>::type
+subtract(T a, T b) {
+  return Modular<T>::from_bits(Modular<T>::widen(a) - Modular<T>::widen(b));
+}
+template <class T>
+inline typename std::enable_if<std::is_integral<T>::value, T>::type
+multiply(T a, T b) {
+  return Modular<T>::from_bits(Modular<T>::widen(a) * Modular<T>::widen(b));
+}
+inline bool add(bool a, bool b) { return a || b; }
+inline bool subtract(bool a, bool b) { return a != b; }
+inline bool multiply(bool a, bool b) { return a && b; }
+
+template <class T>
+inline typename std::enable_if<!std::is_integral<T>::value, T>::type add(T a,
+                                                                         T b) {
+  return a + b;
+}
+template <class T>
+inline typename std::enable_if<!std::is_integral<T>::value, T>::type
+subtract(T a, T b) {
+  return a - b;
+}
+template <class T>
+inline typename std::enable_if<!std::is_integral<T>::value, T>::type
+multiply(T a, T b) {
+  return a * b;
+}
+
+enum class Predicate { finite, infinite, nan };
+
+template <Predicate P, class U>
+inline bool classify_bits(U magnitude, U infinity) {
+  return P == Predicate::finite     ? magnitude < infinity
+         : P == Predicate::infinite ? magnitude == infinity
+                                    : magnitude > infinity;
+}
+
+template <Predicate P, class T>
+inline typename std::enable_if<std::is_same<T, float>::value, bool>::type
+classify(T x) {
+  return classify_bits<P, std::uint32_t>(magnitude_bits(x), 0x7f800000u);
+}
+
+template <Predicate P, class T>
+inline typename std::enable_if<std::is_same<T, double>::value, bool>::type
+classify(T x) {
+  return classify_bits<P, std::uint64_t>(magnitude_bits(x),
+                                         0x7ff0000000000000ULL);
+}
+
+template <Predicate P, class T>
+inline typename std::enable_if<std::is_integral<T>::value, bool>::type
+classify(T) {
+  return P == Predicate::finite;
+}
+template <Predicate P, class T> inline bool classify(const Complex<T> &x) {
+  return P == Predicate::finite ? classify<P>(x.real) && classify<P>(x.imag)
+                                : classify<P>(x.real) || classify<P>(x.imag);
+}
+
+// When a structural zero maps to a nonzero value, the result must be dense.
+template <class R, class A, class F>
+inline Matrix<DefDense, R, A::ROWS, A::COLS> map_dense(const A &a, F f) {
+  using T = typename A::Value_Complex_Type;
+  Matrix<DefDense, R, A::ROWS, A::COLS> out;
+  if (!Is_Dense_Matrix<A>::value) {
+    const R fill = f(T{});
+    for (std::size_t c = 0; c < A::COLS; ++c) {
+      for (std::size_t r = 0; r < A::ROWS; ++r) {
+        out.matrix.data[c][r] = fill;
+      }
+    }
+  }
+  visit_stored(a, [&](std::size_t r, std::size_t c, std::size_t, T x) {
+    out.matrix.data[c][r] = f(x);
+  });
+  return out;
+}
+
+template <Predicate P, class C, class T, std::size_t M, std::size_t N, class S>
+inline Matrix<C, unsigned char, M, N, S>
+classification_mask(const Matrix<C, T, M, N, S> &a) {
+  Matrix<C, unsigned char, M, N, S> out;
+  visit_stored(a, [&](std::size_t r, std::size_t c, std::size_t i, T x) {
+    write_stored(out, r, c, i, static_cast<unsigned char>(classify<P>(x)));
+  });
+  return out;
+}
+
+} // namespace NumpyMathDetail
+
+/** Returns true for finite values, including subnormal numbers and signed zero.
+ */
+template <class T>
+inline auto isfinite(const T &x)
+    -> decltype(NumpyMathDetail::classify<NumpyMathDetail::Predicate::finite>(
+        x)) {
+  return NumpyMathDetail::classify<NumpyMathDetail::Predicate::finite>(x);
+}
+
+/** Returns true if a real or imaginary component is infinite. */
+template <class T>
+inline auto isinf(const T &x)
+    -> decltype(NumpyMathDetail::classify<NumpyMathDetail::Predicate::infinite>(
+        x)) {
+  return NumpyMathDetail::classify<NumpyMathDetail::Predicate::infinite>(x);
+}
+
+/** Returns true if a real or imaginary component is NaN. */
+template <class T>
+inline auto isnan(const T &x)
+    -> decltype(NumpyMathDetail::classify<NumpyMathDetail::Predicate::nan>(x)) {
+  return NumpyMathDetail::classify<NumpyMathDetail::Predicate::nan>(x);
+}
+
+template <class C, class T, std::size_t M, std::size_t N, class S>
+inline auto isfinite(const Matrix<C, T, M, N, S> &a)
+    -> Matrix<DefDense, unsigned char, M, Matrix<C, T, M, N, S>::COLS> {
+  return NumpyMathDetail::map_dense<unsigned char>(
+      a, [](T x) { return PythonNumpy::isfinite(x); });
+}
+
+template <class C, class T, std::size_t M, std::size_t N, class S>
+inline Matrix<C, unsigned char, M, N, S> isinf(const Matrix<C, T, M, N, S> &a) {
+  return NumpyMathDetail::classification_mask<
+      NumpyMathDetail::Predicate::infinite>(a);
+}
+
+template <class C, class T, std::size_t M, std::size_t N, class S>
+inline Matrix<C, unsigned char, M, N, S> isnan(const Matrix<C, T, M, N, S> &a) {
+  return NumpyMathDetail::classification_mask<NumpyMathDetail::Predicate::nan>(
+      a);
+}
+
+/** Clamps a value to two scalar bounds, propagating NaNs in any operand. */
+template <class T>
+inline typename std::enable_if<std::is_arithmetic<T>::value, T>::type
+clip(T value, T lower, T upper) {
+  if (PythonNumpy::isnan(value)) {
+    return value;
+  }
+  if (PythonNumpy::isnan(lower)) {
+    return lower;
+  }
+  if (PythonNumpy::isnan(upper)) {
+    return upper;
+  }
+  const T above_lower = value < lower ? lower : value;
+  return above_lower > upper ? upper : above_lower;
+}
+
+template <class C, class T, std::size_t M, std::size_t N, class S>
+inline auto clip(const Matrix<C, T, M, N, S> &a, T lower, T upper)
+    -> Matrix<DefDense, T, M, Matrix<C, T, M, N, S>::COLS> {
+  return NumpyMathDetail::map_dense<T>(
+      a, [=](T x) { return PythonNumpy::clip(x, lower, upper); });
+}
+
+namespace NumpyMathDetail {
+
+template <class A, bool Axis0> struct DiffShape {
+  static constexpr bool down = A::COLS == 1 || (Axis0 && A::ROWS != 1);
+  static constexpr bool empty =
+      A::ROWS == 0 || A::COLS == 0 || (A::ROWS == 1 && A::COLS == 1);
+  using Result = Matrix<DefDense, typename A::Value_Complex_Type,
+                        empty ? 0 : (down ? A::ROWS - 1 : A::ROWS),
+                        empty ? 1 : (down ? A::COLS : A::COLS - 1)>;
+};
+
+template <bool Axis0, class A>
+inline typename DiffShape<A, Axis0>::Result difference(const A &a) {
+  using Shape = DiffShape<A, Axis0>;
+  using Result = typename Shape::Result;
+  using T = typename A::Value_Complex_Type;
+  Result result;
+  for (std::size_t row = 0; row < Result::ROWS; ++row) {
+    RowReader<A> current(a, row);
+    if (Shape::down) {
+      RowReader<A> next(a, row + 1);
+      for (std::size_t col = 0; col < Result::COLS; ++col) {
+        result.matrix.data[col][row] =
+            subtract(next.get(col), current.get(col));
+      }
+    } else {
+      T previous = current.get(0);
+      for (std::size_t col = 0; col < Result::COLS; ++col) {
+        const T next = current.get(col + 1);
+        result.matrix.data[col][row] = subtract(next, previous);
+        previous = next;
+      }
+    }
+  }
+  return result;
+}
+
+enum class SumAxis { flat, axis0, axis1 };
+
+template <class T> struct Accumulator {
+  using PlatformInt =
+      typename std::conditional<std::is_signed<T>::value ||
+                                    std::is_same<T, bool>::value,
+                                std::ptrdiff_t, std::size_t>::type;
+  using Type = typename std::conditional<std::is_integral<T>::value &&
+                                             sizeof(T) < sizeof(PlatformInt),
+                                         PlatformInt, T>::type;
+};
+
+template <class A, SumAxis Axis> struct CumsumShape {
+  using T = typename Accumulator<typename A::Value_Complex_Type>::Type;
+  static constexpr bool flatten = Axis == SumAxis::flat && A::ROWS != 1;
+  using Result = Matrix<DefDense, T, flatten ? A::ROWS * A::COLS : A::ROWS,
+                        flatten ? 1 : A::COLS>;
+};
+
+template <SumAxis Axis, class A>
+inline typename CumsumShape<A, Axis>::Result cumulative_sum(const A &a) {
+  using Shape = CumsumShape<A, Axis>;
+  using T = typename Shape::T;
+  typename Shape::Result result;
+  T running{};
+  for (std::size_t row = 0; row < A::ROWS; ++row) {
+    RowReader<A> current(a, row);
+    for (std::size_t col = 0; col < A::COLS; ++col) {
+      const T value = static_cast<T>(current.get(col));
+      if (Axis == SumAxis::axis0) {
+        running =
+            row == 0 ? value : add(result.matrix.data[col][row - 1], value);
+      } else {
+        const bool first = col == 0 && (Axis == SumAxis::axis1 || row == 0);
+        running = first ? value : add(running, value);
+      }
+      if (Shape::flatten) {
+        result.matrix.data[0][row * A::COLS + col] = running;
+      } else {
+        result.matrix.data[col][row] = running;
+      }
+    }
+  }
+  return result;
+}
+
+} // namespace NumpyMathDetail
+
+/** First differences along a vector, or across the columns of a matrix. */
+template <class A>
+inline auto diff(const A &a) ->
+    typename NumpyMathDetail::DiffShape<A, false>::Result {
+  return NumpyMathDetail::difference<false>(a);
+}
+
+/** First differences down the rows of a matrix. */
+template <class A>
+inline auto diff_axis0(const A &a) ->
+    typename NumpyMathDetail::DiffShape<A, true>::Result {
+  return NumpyMathDetail::difference<true>(a);
+}
+
+/** Cumulative sum in logical row-major order. Vectors retain their direction.
+ */
+template <class A>
+inline auto cumsum(const A &a)
+    -> decltype(NumpyMathDetail::cumulative_sum<NumpyMathDetail::SumAxis::flat>(
+        a)) {
+  return NumpyMathDetail::cumulative_sum<NumpyMathDetail::SumAxis::flat>(a);
+}
+
+/** Cumulative sum independently down each column. */
+template <class A>
+inline auto cumsum_axis0(const A &a)
+    -> decltype(NumpyMathDetail::cumulative_sum<
+                NumpyMathDetail::SumAxis::axis0>(a)) {
+  return NumpyMathDetail::cumulative_sum<NumpyMathDetail::SumAxis::axis0>(a);
+}
+
+/** Cumulative sum independently across each row. */
+template <class A>
+inline auto cumsum_axis1(const A &a)
+    -> decltype(NumpyMathDetail::cumulative_sum<
+                NumpyMathDetail::SumAxis::axis1>(a)) {
+  return NumpyMathDetail::cumulative_sum<NumpyMathDetail::SumAxis::axis1>(a);
+}
+
+/* One-dimensional convolution */
+
+/**
+ * @brief Computes the full convolution of two dense matrices.
+ *
+ * @tparam T The type of the elements in the input matrices.
+ * @tparam M The number of rows in the first dense input matrix.
+ * @tparam N The number of columns in the first dense input matrix.
+ * @tparam P The number of rows in the second dense input matrix.
+ * @tparam Q The number of columns in the second dense input matrix.
+ * @param a The first dense input matrix.
+ * @param b The second dense input matrix.
+ * @return The result matrix containing the full convolution output.
+ */
+template <typename T, std::size_t M, std::size_t N, std::size_t P,
+          std::size_t Q>
+inline auto convolve_full(const Matrix<DefDense, T, M, N> &a,
+                          const Matrix<DefDense, T, P, Q> &b)
+    -> Matrix<DefDense, T, (M == 1 ? 1 : M + P - 1), (M == 1 ? N + Q - 1 : 1)> {
+
+  return Matrix<DefDense, T, (M == 1 ? 1 : M + P - 1),
+                (M == 1 ? N + Q - 1 : 1)>(
+      Base::Matrix::convolve_full(a.matrix, b.matrix));
+}
+
+/**
+ * @brief Computes the valid convolution of a dense matrix with a sparse matrix.
+ *
+ * @tparam T The type of the elements in the input matrices.
+ * @tparam M The number of rows in the dense input matrix.
+ * @tparam N The number of columns in the dense input matrix.
+ * @tparam P The number of rows in the sparse input matrix.
+ * @tparam Q The number of columns in the sparse input matrix.
+ * @tparam SparseAvailableB The type indicating the sparsity pattern of the
+ * sparse input matrix.
+ * @param a The dense input matrix.
+ * @param b The sparse input matrix.
+ * @return The result matrix containing the valid convolution output.
+ */
+template <typename T, std::size_t M, std::size_t N, std::size_t P,
+          std::size_t Q, typename SparseAvailableB>
+inline auto convolve_full(const Matrix<DefDense, T, M, N> &a,
+                          const Matrix<DefSparse, T, P, Q, SparseAvailableB> &b)
+    -> Matrix<DefDense, T, (M == 1 ? 1 : M + P - 1), (M == 1 ? N + Q - 1 : 1)> {
+
+  return Matrix<DefDense, T, (M == 1 ? 1 : M + P - 1),
+                (M == 1 ? N + Q - 1 : 1)>(
+      Base::Matrix::convolve_full(a.matrix, b.matrix));
+}
+
+/**
+ * @brief Computes the valid convolution of a sparse matrix with a dense matrix.
+ *
+ * @tparam T The type of the elements in the input matrices.
+ * @tparam M The number of rows in the sparse input matrix.
+ * @tparam N The number of columns in the sparse input matrix.
+ * @tparam SparseAvailableA The type indicating the sparsity pattern of the
+ * sparse input matrix.
+ * @tparam P The number of rows in the dense input matrix.
+ * @tparam Q The number of columns in the dense input matrix.
+ * @param a The sparse input matrix.
+ * @param b The dense input matrix.
+ * @return The result matrix containing the valid convolution output.
+ */
+template <typename T, std::size_t M, std::size_t N, typename SparseAvailableA,
+          std::size_t P, std::size_t Q>
+inline auto convolve_full(const Matrix<DefSparse, T, M, N, SparseAvailableA> &a,
+                          const Matrix<DefDense, T, P, Q> &b)
+    -> Matrix<DefDense, T, (M == 1 ? 1 : M + P - 1), (M == 1 ? N + Q - 1 : 1)> {
+
+  return Matrix<DefDense, T, (M == 1 ? 1 : M + P - 1),
+                (M == 1 ? N + Q - 1 : 1)>(
+      Base::Matrix::convolve_full(a.matrix, b.matrix));
+}
+
+/**
+ * @brief Computes the valid convolution of two sparse matrices.
+ *
+ * @tparam T The type of the elements in the input matrices.
+ * @tparam M The number of rows in the first sparse input matrix.
+ * @tparam N The number of columns in the first sparse input matrix.
+ * @tparam SparseAvailableA The type indicating the sparsity pattern of the
+ * first sparse input matrix.
+ * @tparam P The number of rows in the second sparse input matrix.
+ * @tparam Q The number of columns in the second sparse input matrix.
+ * @tparam SparseAvailableB The type indicating the sparsity pattern of the
+ * second sparse input matrix.
+ * @param a The first sparse input matrix.
+ * @param b The second sparse input matrix.
+ * @return The result matrix containing the valid convolution output.
+ */
+template <typename T, std::size_t M, std::size_t N, typename SparseAvailableA,
+          std::size_t P, std::size_t Q, typename SparseAvailableB>
+inline auto convolve_full(const Matrix<DefSparse, T, M, N, SparseAvailableA> &a,
+                          const Matrix<DefSparse, T, P, Q, SparseAvailableB> &b)
+    -> Matrix<DefDense, T, (M == 1 ? 1 : M + P - 1), (M == 1 ? N + Q - 1 : 1)> {
+
+  return Matrix<DefDense, T, (M == 1 ? 1 : M + P - 1),
+                (M == 1 ? N + Q - 1 : 1)>(
+      Base::Matrix::convolve_full(a.matrix, b.matrix));
+}
+
+/**
+ * @brief Computes the valid convolution of two dense matrices.
+ *
+ * @tparam T The type of the elements in the input matrices.
+ * @tparam M The number of rows in the first dense input matrix.
+ * @tparam N The number of columns in the first dense input matrix.
+ * @tparam P The number of rows in the second dense input matrix.
+ * @tparam Q The number of columns in the second dense input matrix.
+ * @param a The first dense input matrix.
+ * @param b The second dense input matrix.
+ * @return The result matrix containing the valid convolution output.
+ */
+template <typename T, std::size_t M, std::size_t N, std::size_t P,
+          std::size_t Q>
+inline auto convolve_same(const Matrix<DefDense, T, M, N> &a,
+                          const Matrix<DefDense, T, P, Q> &b)
+    -> Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M : P)),
+              (M == 1 ? (N > Q ? N : Q) : 1)> {
+
+  return Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M : P)),
+                (M == 1 ? (N > Q ? N : Q) : 1)>(
+      Base::Matrix::convolve_same(a.matrix, b.matrix));
+}
+
+/**
+ * @brief Computes the valid convolution of a dense matrix with a sparse matrix.
+ *
+ * @tparam T The type of the elements in the input matrices.
+ * @tparam M The number of rows in the dense input matrix.
+ * @tparam N The number of columns in the dense input matrix.
+ * @tparam P The number of rows in the sparse input matrix.
+ * @tparam Q The number of columns in the sparse input matrix.
+ * @tparam SparseAvailableB The type indicating the sparsity pattern of the
+ * sparse input matrix.
+ * @param a The dense input matrix.
+ * @param b The sparse input matrix.
+ * @return The result matrix containing the valid convolution output.
+ */
+template <typename T, std::size_t M, std::size_t N, std::size_t P,
+          std::size_t Q, typename SparseAvailableB>
+inline auto convolve_same(const Matrix<DefDense, T, M, N> &a,
+                          const Matrix<DefSparse, T, P, Q, SparseAvailableB> &b)
+    -> Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M : P)),
+              (M == 1 ? (N > Q ? N : Q) : 1)> {
+
+  return Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M : P)),
+                (M == 1 ? (N > Q ? N : Q) : 1)>(
+      Base::Matrix::convolve_same(a.matrix, b.matrix));
+}
+
+/**
+ * @brief Computes the valid convolution of a sparse matrix with a dense matrix.
+ *
+ * @tparam T The type of the elements in the input matrices.
+ * @tparam M The number of rows in the sparse input matrix.
+ * @tparam N The number of columns in the sparse input matrix.
+ * @tparam SparseAvailableA The type indicating the sparsity pattern of the
+ * sparse input matrix.
+ * @tparam P The number of rows in the dense input matrix.
+ * @tparam Q The number of columns in the dense input matrix.
+ * @param a The sparse input matrix.
+ * @param b The dense input matrix.
+ * @return The result matrix containing the valid convolution output.
+ */
+template <typename T, std::size_t M, std::size_t N, typename SparseAvailableA,
+          std::size_t P, std::size_t Q>
+inline auto convolve_same(const Matrix<DefSparse, T, M, N, SparseAvailableA> &a,
+                          const Matrix<DefDense, T, P, Q> &b)
+    -> Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M : P)),
+              (M == 1 ? (N > Q ? N : Q) : 1)> {
+
+  return Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M : P)),
+                (M == 1 ? (N > Q ? N : Q) : 1)>(
+      Base::Matrix::convolve_same(a.matrix, b.matrix));
+}
+
+/**
+ * @brief Computes the valid convolution of two sparse matrices.
+ *
+ * @tparam T The type of the elements in the input matrices.
+ * @tparam M The number of rows in the first sparse input matrix.
+ * @tparam N The number of columns in the first sparse input matrix.
+ * @tparam SparseAvailableA The type indicating the sparsity pattern of the
+ * first sparse input matrix.
+ * @tparam P The number of rows in the second sparse input matrix.
+ * @tparam Q The number of columns in the second sparse input matrix.
+ * @tparam SparseAvailableB The type indicating the sparsity pattern of the
+ * second sparse input matrix.
+ * @param a The first sparse input matrix.
+ * @param b The second sparse input matrix.
+ * @return The result matrix containing the valid convolution output.
+ */
+template <typename T, std::size_t M, std::size_t N, typename SparseAvailableA,
+          std::size_t P, std::size_t Q, typename SparseAvailableB>
+inline auto convolve_same(const Matrix<DefSparse, T, M, N, SparseAvailableA> &a,
+                          const Matrix<DefSparse, T, P, Q, SparseAvailableB> &b)
+    -> Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M : P)),
+              (M == 1 ? (N > Q ? N : Q) : 1)> {
+
+  return Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M : P)),
+                (M == 1 ? (N > Q ? N : Q) : 1)>(
+      Base::Matrix::convolve_same(a.matrix, b.matrix));
+}
+
+/**
+ * @brief Computes the valid convolution of two dense matrices.
+ *
+ * @tparam T The type of the elements in the input matrices.
+ * @tparam M The number of rows in the first dense input matrix.
+ * @tparam N The number of columns in the first dense input matrix.
+ * @tparam P The number of rows in the second dense input matrix.
+ * @tparam Q The number of columns in the second dense input matrix.
+ * @param a The first dense input matrix.
+ * @param b The second dense input matrix.
+ * @return The result matrix containing the valid convolution output.
+ */
+template <typename T, std::size_t M, std::size_t N, std::size_t P,
+          std::size_t Q>
+inline auto convolve_valid(const Matrix<DefDense, T, M, N> &a,
+                           const Matrix<DefDense, T, P, Q> &b)
+    -> Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M - P + 1 : P - M + 1)),
+              (M == 1 ? (N > Q ? N - Q + 1 : Q - N + 1) : 1)> {
+
+  return Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M - P + 1 : P - M + 1)),
+                (M == 1 ? (N > Q ? N - Q + 1 : Q - N + 1) : 1)>(
+      Base::Matrix::convolve_valid(a.matrix, b.matrix));
+}
+
+/**
+ * @brief Computes the valid convolution of a dense matrix with a sparse matrix.
+ *
+ * @tparam T The type of the elements in the input matrices.
+ * @tparam M The number of rows in the dense input matrix.
+ * @tparam N The number of columns in the dense input matrix.
+ * @tparam P The number of rows in the sparse input matrix.
+ * @tparam Q The number of columns in the sparse input matrix.
+ * @tparam SparseAvailableB The type indicating the sparsity pattern of the
+ * sparse input matrix.
+ * @param a The dense input matrix.
+ * @param b The sparse input matrix.
+ * @return The result matrix containing the valid convolution output.
+ */
+template <typename T, std::size_t M, std::size_t N, std::size_t P,
+          std::size_t Q, typename SparseAvailableB>
+inline auto
+convolve_valid(const Matrix<DefDense, T, M, N> &a,
+               const Matrix<DefSparse, T, P, Q, SparseAvailableB> &b)
+    -> Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M - P + 1 : P - M + 1)),
+              (M == 1 ? (N > Q ? N - Q + 1 : Q - N + 1) : 1)> {
+
+  return Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M - P + 1 : P - M + 1)),
+                (M == 1 ? (N > Q ? N - Q + 1 : Q - N + 1) : 1)>(
+      Base::Matrix::convolve_valid(a.matrix, b.matrix));
+}
+
+/**
+ * @brief Computes the valid convolution of a sparse matrix with a dense matrix.
+ *
+ * @tparam T The type of the elements in the input matrices.
+ * @tparam M The number of rows in the sparse input matrix.
+ * @tparam N The number of columns in the sparse input matrix.
+ * @tparam SparseAvailableA The type indicating the sparsity pattern of the
+ * sparse input matrix.
+ * @tparam P The number of rows in the dense input matrix.
+ * @tparam Q The number of columns in the dense input matrix.
+ * @param a The sparse input matrix.
+ * @param b The dense input matrix.
+ * @return The result matrix containing the valid convolution output.
+ */
+template <typename T, std::size_t M, std::size_t N, typename SparseAvailableA,
+          std::size_t P, std::size_t Q>
+inline auto
+convolve_valid(const Matrix<DefSparse, T, M, N, SparseAvailableA> &a,
+               const Matrix<DefDense, T, P, Q> &b)
+    -> Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M - P + 1 : P - M + 1)),
+              (M == 1 ? (N > Q ? N - Q + 1 : Q - N + 1) : 1)> {
+
+  return Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M - P + 1 : P - M + 1)),
+                (M == 1 ? (N > Q ? N - Q + 1 : Q - N + 1) : 1)>(
+      Base::Matrix::convolve_valid(a.matrix, b.matrix));
+}
+
+/**
+ * @brief Computes the valid convolution of two sparse matrices.
+ *
+ * @tparam T The type of the elements in the sparse input matrices.
+ * @tparam M The number of rows in the first sparse input matrix.
+ * @tparam N The number of columns in the first sparse input matrix.
+ * @tparam SparseAvailableA The type indicating the sparsity pattern of the
+ * first sparse input matrix.
+ * @tparam P The number of rows in the second sparse input matrix.
+ * @tparam Q The number of columns in the second sparse input matrix.
+ * @tparam SparseAvailableB The type indicating the sparsity pattern of the
+ * second sparse input matrix.
+ * @param a The first sparse input matrix.
+ * @param b The second sparse input matrix.
+ * @return The result matrix containing the valid convolution output.
+ */
+template <typename T, std::size_t M, std::size_t N, typename SparseAvailableA,
+          std::size_t P, std::size_t Q, typename SparseAvailableB>
+inline auto
+convolve_valid(const Matrix<DefSparse, T, M, N, SparseAvailableA> &a,
+               const Matrix<DefSparse, T, P, Q, SparseAvailableB> &b)
+    -> Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M - P + 1 : P - M + 1)),
+              (M == 1 ? (N > Q ? N - Q + 1 : Q - N + 1) : 1)> {
+
+  return Matrix<DefDense, T, (M == 1 ? 1 : (M > P ? M - P + 1 : P - M + 1)),
+                (M == 1 ? (N > Q ? N - Q + 1 : Q - N + 1) : 1)>(
+      Base::Matrix::convolve_valid(a.matrix, b.matrix));
 }
 
 } // namespace PythonNumpy

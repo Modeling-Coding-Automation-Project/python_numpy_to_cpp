@@ -120,6 +120,8 @@ NumPy 対応:
 - `norm(C)` ↔ `np.linalg.norm(C)`
 - `element_wise_multiply(E, X, Y)` ↔ `E = X * Y`
 
+`dot(A, B)` と `inner_product(A, B)` は同じ演算です。行・列ベクトル同士では共役を取らないスカラー内積、2 次元行列同士では行列積を返します。以前の `inner_product` で求めていた同形行列の要素積の総和は、たとえば 2×3 行列なら `dot(reshape<6, 1>(A), reshape<6, 1>(B))` で求められます。[追加関数の引数と戻り値](./06_numpy_function_implementation_plan.md)
+
 ---
 
 ## 3.7 AugmentedMatrix（ブロック行列）

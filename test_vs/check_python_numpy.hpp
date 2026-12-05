@@ -3,6 +3,7 @@
 
 #include <type_traits>
 #include <iostream>
+#include <limits>
 
 #include "MCAP_tester.hpp"
 
@@ -32,6 +33,10 @@ public:
     void check_python_numpy_augmented(void);
     void check_python_numpy_math(void);
     void check_python_numpy_convolve(void);
+    void check_classification_and_clip(void);
+    void check_differences_and_sums(void);
+    void check_search_and_selection(void);
+    void check_dot(void);
 
     void calc(void);
 };
@@ -64,6 +69,10 @@ void CheckPythonNumpy<T>::calc(void) {
     check_python_numpy_math();
 
     check_python_numpy_convolve();
+    check_classification_and_clip();
+    check_differences_and_sums();
+    check_search_and_selection();
+    check_dot();
 }
 
 template <typename T>
@@ -1379,10 +1388,14 @@ void CheckPythonNumpy<T>::check_python_numpy_base_simplification(void) {
     /* 内積 */
     auto Out_inner = inner_product(Dense, C_2);
 
-    T Out_inner_answer = static_cast<T>(108);
+    Matrix<DefDense, T, 3, 3> Out_inner_answer({
+        {7, 6, 28},
+        {17, 12, 56},
+        {33, 14, 92}
+        });
 
-    tester.expect_near(Out_inner, Out_inner_answer, NEAR_LIMIT_STRICT,
-        "check inner_product.");
+    tester.expect_near(Out_inner.matrix.data, Out_inner_answer.matrix.data, NEAR_LIMIT_STRICT,
+        "check inner_product matrix multiplication.");
 
     /* std::array, std::vector から変換 */
     std::array<std::array<T, 3>, 2> arr = { {{1.0, 2.0, 3.0}, {4.0, 5.0, 6.0}} };
@@ -5795,6 +5808,227 @@ void CheckPythonNumpy<T>::check_python_numpy_convolve(void) {
     tester.expect_near(convolve_valid(sparse_column_a, sparse_column_b).matrix.data, column_valid_answer.matrix.data,
         NEAR_LIMIT_STRICT, "check convolve_valid sparse column inputs.");
 
+    tester.throw_error_if_test_failed();
+}
+
+namespace NumpyFunctionTests {
+
+template <typename T, typename MatrixType, typename U, std::size_t M, std::size_t N>
+void expect_matrix(MCAPTester<T> &tester, const MatrixType &result,
+    const U (&expected)[M][N], const char *message) {
+    static_assert(MatrixType::ROWS == M && MatrixType::COLS == N, "Unexpected result shape.");
+    for (std::size_t row = 0; row < M; ++row) {
+        for (std::size_t col = 0; col < N; ++col) {
+            tester.expect_near(result(row, col) == static_cast<typename MatrixType::Value_Type>(expected[row][col]),
+                true, 0, message);
+        }
+    }
+}
+
+} // namespace NumpyFunctionTests
+
+template <typename T>
+void CheckPythonNumpy<T>::check_classification_and_clip(void) {
+    using namespace PythonNumpy;
+    using NumpyFunctionTests::expect_matrix;
+    MCAPTester<T> tester;
+    const T inf = std::numeric_limits<T>::infinity();
+    const T nan = std::numeric_limits<T>::quiet_NaN();
+    const T tiny = std::numeric_limits<T>::denorm_min();
+    const auto a = make_DenseMatrix<2, 3>(-T(0), inf, -inf, nan, tiny, T(-2));
+    static_assert(std::is_same<decltype(PythonNumpy::isfinite(a)),
+        DenseMatrix_Type<unsigned char, 2, 3>>::value, "Expected a byte mask.");
+    expect_matrix(tester, PythonNumpy::isfinite(a), {{1, 0, 0}, {0, 1, 1}}, "finite mask");
+    expect_matrix(tester, PythonNumpy::isinf(a), {{0, 1, 1}, {0, 0, 0}}, "infinite mask");
+    expect_matrix(tester, PythonNumpy::isnan(a), {{0, 0, 0}, {1, 0, 0}}, "NaN mask");
+    tester.expect_near(PythonNumpy::isfinite(0) && !PythonNumpy::isinf(0) && !PythonNumpy::isnan(0),
+        true, 0, "integer classification");
+    const Complex<T> mixed(nan, -inf);
+    tester.expect_near(!PythonNumpy::isfinite(mixed) && PythonNumpy::isinf(mixed) && PythonNumpy::isnan(mixed),
+        true, 0, "both components contribute to complex classification");
+
+    const auto diagonal = make_DiagMatrix<2>(nan, T(-1));
+    static_assert(std::is_same<decltype(PythonNumpy::isnan(diagonal)),
+        DiagMatrix_Type<unsigned char, 2>>::value, "Expected a diagonal mask.");
+    expect_matrix(tester, PythonNumpy::isfinite(diagonal), {{0, 1}, {1, 1}}, "implicit zeros are finite");
+    expect_matrix(tester, PythonNumpy::isnan(diagonal), {{1, 0}, {0, 0}}, "diagonal NaN mask");
+    using Pattern = SparseAvailable<ColumnAvailable<false, true, false>, ColumnAvailable<true, false, true>>;
+    const auto sparse = make_SparseMatrix<Pattern>(T(-4), inf, T(0));
+    static_assert(std::is_same<decltype(PythonNumpy::isinf(sparse)),
+        SparseMatrix_Type<unsigned char, Pattern>>::value, "Expected original sparse pattern.");
+    expect_matrix(tester, PythonNumpy::isfinite(sparse), {{1, 1, 1}, {0, 1, 1}}, "sparse finite mask");
+    expect_matrix(tester, PythonNumpy::isinf(sparse), {{0, 0, 0}, {1, 0, 0}}, "sparse infinity mask");
+    expect_matrix(tester, clip(sparse, T(1), T(3)), {{1, 1, 1}, {3, 1, 1}}, "clip structural zeros");
+    expect_matrix(tester, clip(make_DiagMatrix<2>(T(-4), T(5)), T(1), T(3)),
+        {{1, 1}, {1, 3}}, "clip diagonal into dense matrix");
+    const auto clipped = clip(a, T(3), T(1));
+    tester.expect_near(PythonNumpy::isnan(clipped(1, 0)), true, 0, "NaN survives inverted clip limits");
+    tester.expect_near(clipped(0, 1) == 1 && clipped(0, 2) == 1 && clipped(1, 2) == 1,
+        true, 0, "inverted clip limits return upper bound");
+    tester.expect_near(PythonNumpy::isnan(clip(T(3), nan, T(1))) && PythonNumpy::isnan(clip(T(3), T(1), nan)),
+        true, 0, "NaN clip limits");
+    tester.expect_near(clip(2, 1, 2) == 2, true, 0, "clip at upper bound");
+    tester.throw_error_if_test_failed();
+}
+
+template <typename T>
+void CheckPythonNumpy<T>::check_differences_and_sums(void) {
+    using namespace PythonNumpy;
+    using NumpyFunctionTests::expect_matrix;
+    MCAPTester<T> tester;
+    const auto a = make_DenseMatrix<2, 3>(T(1), T(4), T(9), T(2), T(7), T(11));
+    expect_matrix(tester, diff(a), {{3, 5}, {5, 4}}, "last-axis differences");
+    expect_matrix(tester, diff_axis0(a), {{1, 3, 2}}, "vertical differences");
+    expect_matrix(tester, cumsum(a), {{1}, {5}, {14}, {16}, {23}, {34}}, "row-major cumulative sum");
+    expect_matrix(tester, cumsum_axis0(a), {{1, 4, 9}, {3, 11, 20}}, "vertical cumulative sum");
+    expect_matrix(tester, cumsum_axis1(a), {{1, 5, 14}, {2, 9, 20}}, "horizontal cumulative sum");
+    const auto row = make_DenseMatrix<1, 3>(T(1), T(4), T(-2));
+    expect_matrix(tester, diff(row), {{3, -6}}, "row differences");
+    expect_matrix(tester, diff(row.transpose()), {{3}, {-6}}, "column differences");
+    expect_matrix(tester, cumsum(row), {{1, 5, 3}}, "row cumulative sum");
+    expect_matrix(tester, cumsum(row.transpose()), {{1}, {5}, {3}}, "column cumulative sum");
+    const Complex<T> x(1, 3), y(2, -2);
+    const auto complex = make_DenseMatrix<1, 2>(x, y);
+    const auto cd = diff(complex)(0, 0);
+    const auto cs = cumsum(complex)(0, 1);
+    tester.expect_near(cd.real == 1 && cd.imag == -5 && cs.real == 3 && cs.imag == 1,
+        true, 0, "complex differences and cumulative sums");
+    const auto diagonal = make_DiagMatrix<2>(T(3), T(2));
+    expect_matrix(tester, diff(diagonal), {{-3}, {2}}, "diagonal differences");
+    expect_matrix(tester, cumsum(diagonal), {{3}, {3}, {3}, {5}}, "diagonal cumulative sum");
+    using Pattern = SparseAvailable<ColumnAvailable<false, true, true>, ColumnAvailable<true, false, false>>;
+    const auto sparse = make_SparseMatrix<Pattern>(T(5), T(2), T(1));
+    expect_matrix(tester, diff(sparse), {{5, -3}, {-1, 0}}, "sparse last-axis differences");
+    expect_matrix(tester, diff_axis0(sparse), {{1, -5, -2}}, "sparse vertical differences");
+    expect_matrix(tester, cumsum(sparse), {{0}, {5}, {7}, {8}, {8}, {8}}, "sparse row-major sum");
+    const auto empty = diff(make_DenseMatrix<1, 1>(T(2)));
+    static_assert(std::is_same<decltype(diff(empty)), DenseMatrix_Type<T, 0, 1>>::value, "Expected empty diff.");
+    tester.expect_near(diff(empty).rows() == 0 && cumsum(empty).rows() == 0, true, 0, "empty vector");
+    const auto bytes = make_DenseMatrix<1, 2>(static_cast<unsigned char>(1), static_cast<unsigned char>(0));
+    const auto diffs = diff(bytes);
+    tester.expect_near(diffs(0, 0) == std::numeric_limits<unsigned char>::max(), true, 0, "unsigned subtraction");
+    static_assert(std::is_same<decltype(cumsum(bytes)), DenseMatrix_Type<std::size_t, 1, 2>>::value,
+        "Unsigned byte cumulative sum must promote to size_t.");
+    const auto signed_bytes = make_DenseMatrix<1, 2>(static_cast<signed char>(100), static_cast<signed char>(100));
+    static_assert(std::is_same<decltype(cumsum(signed_bytes)), DenseMatrix_Type<std::ptrdiff_t, 1, 2>>::value,
+        "Signed byte cumulative sum must promote to ptrdiff_t.");
+    expect_matrix(tester, cumsum(signed_bytes), {{100, 200}}, "narrow cumulative sum after promotion");
+    const auto max_value = std::numeric_limits<std::ptrdiff_t>::max();
+    const auto min_value = std::numeric_limits<std::ptrdiff_t>::min();
+    const auto overflow = make_DenseMatrix<1, 2>(max_value, std::ptrdiff_t(1));
+    tester.expect_near(cumsum(overflow)(0, 1) == min_value, true, 0, "signed sum wraps");
+    tester.expect_near(diff(make_DenseMatrix<1, 2>(max_value, min_value))(0, 0) == 1,
+        true, 0, "signed difference wraps");
+    tester.throw_error_if_test_failed();
+}
+
+template <typename T>
+void CheckPythonNumpy<T>::check_search_and_selection(void) {
+    using namespace PythonNumpy;
+    using NumpyFunctionTests::expect_matrix;
+    MCAPTester<T> tester;
+    const T inf = std::numeric_limits<T>::infinity();
+    const T nan = std::numeric_limits<T>::quiet_NaN();
+    const auto sorted = make_DenseMatrix<1, 5>(-inf, T(1), T(1), inf, nan);
+    const auto queries = make_DenseMatrix<2, 3>(T(1), nan, T(0), inf, -inf, T(3));
+    static_assert(std::is_same<decltype(searchsorted(sorted, nan)), std::size_t>::value,
+        "Expected a scalar insertion index.");
+    static_assert(std::is_same<decltype(searchsorted(sorted, queries)), DenseMatrix_Type<std::size_t, 2, 3>>::value,
+        "Expected a matrix of insertion indices.");
+    expect_matrix(tester, searchsorted(sorted, queries), {{1, 4, 1}, {3, 0, 3}}, "left insertion positions");
+    expect_matrix(tester, searchsorted_right(sorted.transpose(), queries),
+        {{3, 5, 1}, {4, 1, 3}}, "right insertion positions");
+    const auto single = make_DenseMatrix<1, 1>(T(2));
+    tester.expect_near(searchsorted(single, T(1)) == 0 && searchsorted(single, T(3)) == 1,
+        true, 0, "insertion outside sorted range");
+    const DenseMatrix_Type<T, 0, 1> empty;
+    tester.expect_near(searchsorted(empty, nan) == 0 && searchsorted_right(empty, T(0)) == 0,
+        true, 0, "insertion into empty vector");
+
+    const auto condition = make_DenseMatrix<2, 3>(T(0), T(3), -T(0), T(2), T(0), T(-5));
+    const auto positions = nonzero(condition);
+    static_assert(std::tuple_size<decltype(positions.rows)>::value == 6, "Dense index capacity.");
+    tester.expect_near(positions.count == 3
+        && positions.rows[0] == 0 && positions.cols[0] == 1
+        && positions.rows[1] == 1 && positions.cols[1] == 0
+        && positions.rows[2] == 1 && positions.cols[2] == 2, true, 0, "row-major nonzero indices");
+    const auto diagonal = make_DiagMatrix<2>(T(0), T(2));
+    const auto diag_positions = nonzero(diagonal);
+    static_assert(std::tuple_size<decltype(diag_positions.cols)>::value == 2, "Diagonal index capacity.");
+    tester.expect_near(diag_positions.count == 1 && diag_positions.rows[0] == 1 && diag_positions.cols[0] == 1,
+        true, 0, "nonzero diagonal coordinates");
+    using Pattern = SparseAvailable<ColumnAvailable<true, false, true>, ColumnAvailable<false, true, false>>;
+    const auto sparse = make_SparseMatrix<Pattern>(T(0), nan, T(7));
+    const auto sparse_positions = nonzero(sparse);
+    static_assert(std::tuple_size<decltype(sparse_positions.rows)>::value == 3, "Sparse index capacity.");
+    tester.expect_near(sparse_positions.count == 2 && sparse_positions.rows[0] == 0 && sparse_positions.cols[0] == 2
+        && sparse_positions.rows[1] == 1 && sparse_positions.cols[1] == 1, true, 0, "sparse indices with stored zero and NaN");
+    const auto booleans = make_DenseMatrix<1, 3>(true, false, true);
+    const auto bool_positions = nonzero(booleans);
+    tester.expect_near(bool_positions.count == 2 && bool_positions.indices[0] == 0 && bool_positions.indices[1] == 2,
+        true, 0, "boolean vector positions");
+    const auto complex = make_DenseMatrix<3, 1>(Complex<T>(), Complex<T>(0, 2), Complex<T>(nan, 0));
+    const auto complex_positions = nonzero(complex);
+    tester.expect_near(complex_positions.count == 2 && complex_positions.indices[0] == 1 && complex_positions.indices[1] == 2,
+        true, 0, "complex column vector positions");
+    tester.expect_near(nonzero(empty).count == 0 && nonzero(make_SparseMatrixEmpty<T, 2, 3>()).count == 0,
+        true, 0, "empty index results");
+    tester.expect_near(nonzero(make_DenseMatrixOnes<T, 2, 3>()).count == 6, true, 0, "full index result");
+
+    expect_matrix(tester, where(booleans, T(8), T(4)), {{8, 4, 8}}, "where with two scalars");
+    expect_matrix(tester, where(complex, T(8), T(4)), {{4}, {8}, {8}}, "complex truth condition");
+    expect_matrix(tester, where(PythonNumpy::isfinite(sparse), sparse, T(-1)),
+        {{0, 0, -1}, {0, 7, 0}}, "where consumes isfinite mask");
+    expect_matrix(tester, where(sparse, T(5), condition), {{0, 3, 5}, {2, 5, -5}},
+        "where with scalar on the left");
+    expect_matrix(tester, where(condition, condition, make_DenseMatrixOnes<T, 2, 3>()),
+        {{1, 3, 1}, {2, 1, -5}}, "where selects two matrices");
+    tester.throw_error_if_test_failed();
+}
+
+template <typename T>
+void CheckPythonNumpy<T>::check_dot(void) {
+    using namespace PythonNumpy;
+    using NumpyFunctionTests::expect_matrix;
+    MCAPTester<T> tester;
+    const auto a = make_DenseMatrix<2, 3>(T(1), T(4), T(9), T(2), T(7), T(11));
+    const auto row = make_DenseMatrix<1, 3>(T(1), T(2), T(3));
+    const auto column = row.transpose();
+    static_assert(std::is_same<decltype(dot(row, column)), T>::value, "Vector dot must be scalar.");
+    tester.expect_near(dot(row, row) == 14 && dot(row, column) == 14
+        && dot(column, row) == 14 && dot(column, column) == 14, true, 0, "dot vector orientations");
+    expect_matrix(tester, dot(a, row), {{36}, {49}}, "matrix dot row vector");
+    expect_matrix(tester, dot(a, column), {{36}, {49}}, "matrix dot column vector");
+    const auto factors = make_DenseMatrix<2, 1>(T(2), T(3));
+    expect_matrix(tester, dot(factors, a), {{8, 29, 51}}, "column vector dot matrix");
+    expect_matrix(tester, dot(factors.transpose(), a), {{8, 29, 51}}, "row vector dot matrix");
+    expect_matrix(tester, dot(a, a.transpose()), {{98, 129}, {129, 174}}, "rectangular matrix multiplication");
+    expect_matrix(tester, inner_product(factors, a), {{8, 29, 51}}, "inner_product vector/matrix alias");
+    const DenseMatrix_Type<T, 0, 1> empty;
+    tester.expect_near(dot(empty, empty), 0, 0, "empty dot");
+    const auto regular = make_DiagMatrix<2>(T(2), T(3));
+    static_assert(std::is_same<decltype(dot(regular, regular)), decltype(regular * regular)>::value,
+        "Matrix dot must preserve product storage.");
+    expect_matrix(tester, dot(regular, regular), {{4, 0}, {0, 9}}, "diagonal dot");
+    using Pattern = SparseAvailable<ColumnAvailable<true>, ColumnAvailable<false>, ColumnAvailable<true>>;
+    const auto sparse = make_SparseMatrix<Pattern>(T(5), T(2));
+    tester.expect_near(dot(row, sparse), 11, 0, "sparse vector contraction");
+    const auto x = make_DenseMatrix<1, 1>(Complex<T>(1, 2));
+    const auto y = make_DenseMatrix<1, 1>(Complex<T>(3, 4));
+    const auto product = inner_product(x, y);
+    tester.expect_near(product.real == -5 && product.imag == 10, true, 0, "unconjugated complex dot");
+    const auto complex_a = make_DenseMatrix<2, 2>(Complex<T>(0, 1), Complex<T>(2), Complex<T>(3), Complex<T>(4));
+    const auto complex_col = make_DenseMatrix<1, 2>(Complex<T>(0, 2), Complex<T>(0, 3));
+    const auto complex_result = dot(complex_a, complex_col);
+    tester.expect_near(complex_result(0, 0).real == -2 && complex_result(0, 0).imag == 6
+        && complex_result(1, 0).real == 0 && complex_result(1, 0).imag == 18, true, 0,
+        "complex matrix dot row vector without conjugation");
+    const auto max_int = std::numeric_limits<int>::max();
+    const auto wrap = make_DenseMatrix<1, 2>(max_int, max_int);
+    tester.expect_near(dot(wrap, wrap) == 2, true, 0, "signed multiply accumulate wraps");
+    const auto max_short = std::numeric_limits<unsigned short>::max();
+    const auto short_matrix = make_DenseMatrix<2, 2>(max_short, max_short, max_short, max_short);
+    expect_matrix(tester, dot(short_matrix, short_matrix), {{2, 2}, {2, 2}}, "narrow integer matrix dot wraps");
     tester.throw_error_if_test_failed();
 }
 
