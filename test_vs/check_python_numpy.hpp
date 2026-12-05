@@ -5887,6 +5887,10 @@ void CheckPythonNumpy<T>::check_differences_and_sums(void) {
     expect_matrix(tester, diff(row.transpose()), {{3}, {-6}}, "column differences");
     expect_matrix(tester, cumsum(row), {{1, 5, 3}}, "row cumulative sum");
     expect_matrix(tester, cumsum(row.transpose()), {{1}, {5}, {3}}, "column cumulative sum");
+    const T large = (std::numeric_limits<T>::max)();
+    const auto cancellation = make_DenseMatrix<2, 2>(large, T(1), -large, T(1));
+    expect_matrix(tester, cumsum(cancellation), {{large}, {large}, {T(0)}, {T(1)}},
+        "flat cumulative sum preserves row-major addition order");
     const Complex<T> x(1, 3), y(2, -2);
     const auto complex = make_DenseMatrix<1, 2>(x, y);
     const auto cd = diff(complex)(0, 0);
@@ -5997,6 +6001,10 @@ void CheckPythonNumpy<T>::check_dot(void) {
     static_assert(std::is_same<decltype(dot(row, column)), T>::value, "Vector dot must be scalar.");
     tester.expect_near(dot(row, row) == 14 && dot(row, column) == 14
         && dot(column, row) == 14 && dot(column, column) == 14, true, 0, "dot vector orientations");
+    const T large = (std::numeric_limits<T>::max)();
+    const auto cancellation = make_DenseMatrix<1, 3>(large, -large, T(1));
+    tester.expect_near(dot(cancellation, make_DenseMatrixOnes<T, 3, 1>()), T(1), T(0),
+        "vector dot accumulates in ascending index order");
     expect_matrix(tester, dot(a, row), {{36}, {49}}, "matrix dot row vector");
     expect_matrix(tester, dot(a, column), {{36}, {49}}, "matrix dot column vector");
     const auto factors = make_DenseMatrix<2, 1>(T(2), T(3));
