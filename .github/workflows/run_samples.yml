@@ -42,6 +42,7 @@ jobs:
 
         '
     - name: Run samples
+      shell: bash
       env:
         MPLBACKEND: Agg
       run: '/opt/venv_py_sim_manager/bin/python3 ./sample/arithmetic_operation.py
@@ -100,13 +101,15 @@ jobs:
 
         ./sample/app
 
-        /opt/venv_py_sim_manager/bin/python3 ./sample/matrix_action.py
+        /opt/venv_py_sim_manager/bin/python3 ./sample/matrix_action.py | tee "$RUNNER_TEMP/matrix_action.py.txt"
 
         g++ -std=c++11 -Wall -I ./python_numpy -I ./base_matrix -I ./external_libraries/python_math_to_cpp/base_math
         -I ./external_libraries/python_math_to_cpp/python_math -I ./external_libraries/base_utility_cpp/base_utility
         -o ./sample/app ./sample/matrix_action.cpp
 
-        ./sample/app
+        ./sample/app | tee "$RUNNER_TEMP/matrix_action.cpp.txt"
+
+        diff -u "$RUNNER_TEMP/matrix_action.py.txt" "$RUNNER_TEMP/matrix_action.cpp.txt"
 
         /opt/venv_py_sim_manager/bin/python3 ./sample/qr.py
 
@@ -130,12 +133,14 @@ jobs:
 
         ./sample/app
 
-        /opt/venv_py_sim_manager/bin/python3 ./sample/math_operation.py
+        /opt/venv_py_sim_manager/bin/python3 ./sample/math_operation.py | tee "$RUNNER_TEMP/math_operation.py.txt"
 
         g++ -std=c++11 -Wall -I ./python_numpy -I ./base_matrix -I ./external_libraries/python_math_to_cpp/base_math
         -I ./external_libraries/python_math_to_cpp/python_math -I ./external_libraries/base_utility_cpp/base_utility
         -o ./sample/app ./sample/math_operation.cpp
 
-        ./sample/app
+        ./sample/app | tee "$RUNNER_TEMP/math_operation.cpp.txt"
+
+        diff -u "$RUNNER_TEMP/math_operation.py.txt" "$RUNNER_TEMP/math_operation.cpp.txt"
 
         '

@@ -3,6 +3,7 @@
  * @brief Demonstrates element-wise math, differences, cumulative sums and
  * one-dimensional convolution. The inputs match sample/math_operation.py.
  */
+#include <iomanip>
 #include <iostream>
 #include <limits>
 
@@ -15,14 +16,19 @@ void print_matrix(const char *label, const MatrixType &matrix) {
   std::cout << label << " =\n";
   for (std::size_t i = 0; i < matrix.rows(); ++i) {
     for (std::size_t j = 0; j < matrix.cols(); ++j) {
+      if (j > 0) {
+        std::cout << " ";
+      }
       // Promote byte-valued masks so they display as 0 or 1.
-      std::cout << +matrix(i, j) << " ";
+      std::cout << +matrix(i, j);
     }
     std::cout << "\n";
   }
 }
 
 int main() {
+  std::cout << std::fixed << std::setprecision(5);
+
   /* Element-wise functions */
   const auto x = make_DenseMatrix<1, 3>(-0.5, 0.0, 0.5);
   const auto positive = make_DenseMatrix<1, 3>(0.25, 0.5, 1.0);

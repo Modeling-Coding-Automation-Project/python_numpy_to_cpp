@@ -2,50 +2,59 @@
 import numpy as np
 
 
+def print_matrix(label, matrix):
+    """Print matrix rows in the same format as the C++ sample."""
+    print(f"{label} =")
+    spec = ".5f" if np.issubdtype(matrix.dtype, np.floating) else "d"
+    for row in np.atleast_2d(matrix):
+        print(" ".join(format(value, spec) for value in row))
+
+
 # Element-wise functions
 x = np.array([-0.5, 0.0, 0.5])
 positive = np.array([0.25, 0.5, 1.0])
-print("abs =", np.abs(x))
-print("fmod =", np.fmod(x, 0.375))
-print("sqrt =", np.sqrt(positive))
-print("pow =", np.power(positive, 2.0))
-print("exp =", np.exp(x))
-print("exp2 =", np.exp2(x))
-print("log =", np.log(positive))
-print("log2 =", np.log2(positive))
-print("log10 =", np.log10(positive))
+print_matrix("abs", np.abs(x))
+print_matrix("fmod", np.fmod(x, 0.375))
+print_matrix("sqrt", np.sqrt(positive))
+print_matrix("pow", np.power(positive, 2.0))
+print_matrix("exp", np.exp(x))
+print_matrix("exp2", np.exp2(x))
+print_matrix("log", np.log(positive))
+print_matrix("log2", np.log2(positive))
+print_matrix("log10", np.log10(positive))
 
 # Trigonometric and hyperbolic functions
-print("sin =", np.sin(x))
-print("cos =", np.cos(x))
-print("tan =", np.tan(x))
-print("asin =", np.arcsin(x))
-print("acos =", np.arccos(x))
-print("atan =", np.arctan(x))
-print("atan2 =", np.arctan2(x, positive))
-print("sinh =", np.sinh(x))
-print("cosh =", np.cosh(x))
-print("tanh =", np.tanh(x))
+print_matrix("sin", np.sin(x))
+print_matrix("cos", np.cos(x))
+print_matrix("tan", np.tan(x))
+print_matrix("asin", np.arcsin(x))
+print_matrix("acos", np.arccos(x))
+print_matrix("atan", np.arctan(x))
+print_matrix("atan2", np.arctan2(x, positive))
+print_matrix("sinh", np.sinh(x))
+print_matrix("cosh", np.cosh(x))
+print_matrix("tanh", np.tanh(x))
 
 # Classify finite values, infinities and NaN
 readings = np.array([0.5, np.inf, -np.inf, np.nan])
-print("isfinite =", np.isfinite(readings))
-print("isinf =", np.isinf(readings))
-print("isnan =", np.isnan(readings))
+print_matrix("isfinite", np.isfinite(readings))
+print_matrix("isinf", np.isinf(readings))
+print_matrix("isnan", np.isnan(readings))
 
 # Clip values and compute differences and sums along each axis
 data = np.array([[-1, 1, 3], [2, 6, 9]])
-print("data =", data)
-print("clip =", np.clip(data, 0, 5))
-print("diff =", np.diff(data))
-print("diff_axis0 =", np.diff(data, axis=0))
-print("cumsum =", np.cumsum(data))
-print("cumsum_axis0 =", np.cumsum(data, axis=0))
-print("cumsum_axis1 =", np.cumsum(data, axis=1))
+print_matrix("data", data)
+print_matrix("clip", np.clip(data, 0, 5))
+print_matrix("diff", np.diff(data))
+print_matrix("diff_axis0", np.diff(data, axis=0))
+# The C++ sample displays the flattened result as a column.
+print_matrix("cumsum", np.cumsum(data).reshape(-1, 1))
+print_matrix("cumsum_axis0", np.cumsum(data, axis=0))
+print_matrix("cumsum_axis1", np.cumsum(data, axis=1))
 
 # One-dimensional convolution
 signal = np.array([1., 2., 3., 4., 5.])
 kernel = np.array([1., 1., 1.])
-print("convolve_full =", np.convolve(signal, kernel, mode="full"))
-print("convolve_same =", np.convolve(signal, kernel, mode="same"))
-print("convolve_valid =", np.convolve(signal, kernel, mode="valid"))
+print_matrix("convolve_full", np.convolve(signal, kernel, mode="full"))
+print_matrix("convolve_same", np.convolve(signal, kernel, mode="same"))
+print_matrix("convolve_valid", np.convolve(signal, kernel, mode="valid"))
