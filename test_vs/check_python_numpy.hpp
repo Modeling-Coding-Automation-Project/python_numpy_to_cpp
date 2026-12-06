@@ -1406,7 +1406,7 @@ void CheckPythonNumpy<T>::check_python_numpy_base_simplification(void) {
     static_assert(std::is_same<decltype(inner_product(ones, fractions)), int>::value,
         "inner_product must use the left element type.");
     // Each addition stores its result in the integer accumulator.
-    tester.expect_near(inner_product(ones, fractions), 4, 0, "mixed-type rectangular inner_product");
+    tester.expect_near(inner_product(ones, fractions) == 4, true, 0, "mixed-type rectangular inner_product");
 
     const T large = (std::numeric_limits<T>::max)();
     const auto cancellation = make_DenseMatrix<2, 2>(T(1), -large, large, T(0));
@@ -5958,7 +5958,7 @@ template <typename T>
 void CheckPythonNumpy<T>::check_interp(void) {
     using namespace PythonNumpy;
     using NumpyFunctionTests::expect_matrix;
-    MCAPTester<T> tester;
+    MCAPTester<double> tester;
     const T inf = std::numeric_limits<T>::infinity();
     const T nan = std::numeric_limits<T>::quiet_NaN();
     const auto xp = make_DenseMatrix<1, 3>(-2, 0, 4);
@@ -5971,11 +5971,11 @@ void CheckPythonNumpy<T>::check_interp(void) {
         "Interpolated matrices have the shape of the queries.");
     expect_matrix(tester, interp(x, xp, fp), {{8.0, 2.0, 2.75}, {5.0, 5.0, 5.0}},
         "unsorted queries, exact knots, and endpoint extension");
-    tester.expect_near(interp(-1, xp.transpose(), fp.transpose()), T(5), 0,
+    tester.expect_near(interp(-1, xp.transpose(), fp.transpose()), 5.0, 0,
         "column coordinates and row values");
     const auto integer_xp = make_DenseMatrix<1, 2>(0, 4);
     const auto unsigned_fp = make_DenseMatrix<1, 2>(4u, 1u);
-    tester.expect_near(interp(1, integer_xp, unsigned_fp), T(3.25), 0,
+    tester.expect_near(interp(1, integer_xp, unsigned_fp), 3.25, 0,
         "integer inputs with a decreasing unsigned sample value");
     tester.expect_near(interp(T(1), make_DenseMatrix<1, 2>(T(0), T(3)),
         make_DenseMatrix<1, 2>(T(0), T(1))) == 1.0 / 3.0, true, 0,

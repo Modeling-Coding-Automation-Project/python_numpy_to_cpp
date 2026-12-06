@@ -443,8 +443,9 @@ struct Accumulate {
     const auto x = NumpyMathDetail::value_at<Row, Col>(a);
     const auto y = NumpyMathDetail::value_at<Row, Col>(b);
     using Product = decltype(x * y);
-    const Product term = NumpyMathDetail::multiply<Product>(x, y);
-    sum = static_cast<T>(NumpyMathDetail::add<Product>(sum, term));
+    const Product term = NumpyMathDetail::multiply(static_cast<Product>(x),
+                                                   static_cast<Product>(y));
+    sum = static_cast<T>(NumpyMathDetail::add(static_cast<Product>(sum), term));
   }
 
   /** @brief Tests whether any coordinate is nonzero in both operands. */
