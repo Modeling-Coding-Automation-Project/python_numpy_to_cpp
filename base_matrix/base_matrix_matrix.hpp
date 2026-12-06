@@ -1059,7 +1059,8 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
  * @param result The matrix where the result is stored.
  */
 template <typename T, std::size_t M, std::size_t N>
-inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
+inline typename std::enable_if<
+    !IndexRange::UseArithmeticPack<T, M, N>::value>::type
 compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
         Matrix<T, M, N> &result) {
   Column<T, M, N, M - 1>::compute(A, B, result);
@@ -1067,9 +1068,10 @@ compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
 
 /** @brief Adds corresponding entries with a shared column-wise pack. */
 template <typename T, std::size_t M, std::size_t N>
-inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
-compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
-        Matrix<T, M, N> &result) {
+inline
+    typename std::enable_if<IndexRange::UseArithmeticPack<T, M, N>::value>::type
+    compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
+            Matrix<T, M, N> &result) {
   MatrixElementwise::compute(A, B, result, [](const T &left, const T &right) {
     return static_cast<T>(left + right);
   });
@@ -1230,7 +1232,8 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
  * @param result The matrix where the result is stored.
  */
 template <typename T, std::size_t M, std::size_t N>
-inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
+inline typename std::enable_if<
+    !IndexRange::UseArithmeticPack<T, M, N>::value>::type
 compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
         Matrix<T, M, N> &result) {
   Column<T, M, N, M - 1>::compute(A, B, result);
@@ -1238,9 +1241,10 @@ compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
 
 /** @brief Subtracts corresponding entries with a shared column-wise pack. */
 template <typename T, std::size_t M, std::size_t N>
-inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
-compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
-        Matrix<T, M, N> &result) {
+inline
+    typename std::enable_if<IndexRange::UseArithmeticPack<T, M, N>::value>::type
+    compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
+            Matrix<T, M, N> &result) {
   MatrixElementwise::compute(A, B, result, [](const T &left, const T &right) {
     return static_cast<T>(left - right);
   });
@@ -1390,8 +1394,22 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
  * @param result The matrix where the result is stored.
  */
 template <typename T, std::size_t M, std::size_t N>
-inline void compute(const Matrix<T, M, N> &A, Matrix<T, M, N> &result) {
+inline typename std::enable_if<
+    !IndexRange::UseArithmeticPack<T, M, N>::value>::type
+compute(const Matrix<T, M, N> &A, Matrix<T, M, N> &result) {
   Column<T, M, N, M - 1>::compute(A, result);
+}
+
+/** @brief Negates each dense entry with bounded packs of contiguous rows. */
+template <typename T, std::size_t M, std::size_t N>
+inline
+    typename std::enable_if<IndexRange::UseArithmeticPack<T, M, N>::value>::type
+    compute(const Matrix<T, M, N> &A, Matrix<T, M, N> &result) {
+  IndexRange::apply<N>([&](std::size_t j) {
+    IndexRange::apply<M>([&](std::size_t i) {
+      result.data[j][i] = static_cast<T>(-A.data[j][i]);
+    });
+  });
 }
 
 } // namespace MatrixMinus
@@ -1427,6 +1445,12 @@ inline Matrix<T, M, N> operator-(const Matrix<T, M, N> &A) {
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
   return result;
+}
+
+/** @brief Converting a negated integer bit back to bool preserves its value. */
+template <std::size_t M, std::size_t N>
+inline Matrix<bool, M, N> operator-(const Matrix<bool, M, N> &A) {
+  return A;
 }
 
 /* (Scalar) * (Matrix) */
@@ -2278,7 +2302,8 @@ struct Column<T, M, K, N, 0> {
  * @param result The resulting matrix where the product is stored.
  */
 template <typename T, std::size_t M, std::size_t K, std::size_t N>
-inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
+inline typename std::enable_if<
+    !IndexRange::UseArithmeticPack<T, M, N, K>::value>::type
 compute(const Matrix<T, M, K> &A, const Matrix<T, K, N> &B,
         Matrix<T, M, N> &result) {
   Column<T, M, K, N, M - 1>::compute(A, B, result);
@@ -2291,7 +2316,8 @@ compute(const Matrix<T, M, K> &A, const Matrix<T, K, N> &B,
  * added on the left and the partial sum is converted back to the element type.
  */
 template <typename T, std::size_t M, std::size_t K, std::size_t N>
-inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+inline typename std::enable_if<
+    IndexRange::UseArithmeticPack<T, M, N, K>::value>::type
 compute(const Matrix<T, M, K> &A, const Matrix<T, K, N> &B,
         Matrix<T, M, N> &result) {
   IndexRange::apply<(K == 0 ? 0 : N)>([&](std::size_t j) {

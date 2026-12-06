@@ -314,6 +314,34 @@ void CheckBaseMatrix<T>::check_dense_product_order(void) {
     using namespace Base::Matrix;
     MCAPTester<T> tester;
 
+#ifndef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
+    using IndexRange::UseArithmeticPack;
+    static_assert(!UseArithmeticPack<float, 6, 6, 6>::value &&
+                  !UseArithmeticPack<float, 8, 8, 8>::value,
+                  "Small float products use the coordinate kernel.");
+    static_assert(UseArithmeticPack<float, 9, 1, 1>::value &&
+                  UseArithmeticPack<float, 1, 9, 1>::value &&
+                  UseArithmeticPack<float, 1, 1, 9>::value &&
+                  UseArithmeticPack<float, 1, 1, 0>::value,
+                  "A large or empty axis uses the bounded pack kernel.");
+#endif
+
+    // Each EKF-sized dot product loses its second term to rounding before
+    // the first and third terms cancel. Power-of-two factors scale exactly.
+    Matrix<T, 6, 6> a, b, expected_small;
+    for (std::size_t i = 0; i < 6; ++i) {
+        a(i, 0) = T(1e20);
+        a(i, 1) = T(1);
+        a(i, 2) = -a(i, 0);
+        a(i, 5) = static_cast<T>(i + 1);
+        for (std::size_t j = 0; j < 6; ++j) {
+            b(i, j) = static_cast<T>(1u << j);
+            expected_small(i, j) = a(i, 5) * b(i, j);
+        }
+    }
+    tester.expect_near((a * b).data, expected_small.data, T(0),
+        "check 6x6 product keeps the reduction order in every entry.");
+
     // The cancellation straddles the pack boundary in a rectangular product.
     Matrix<T, 9, 10> left;
     Matrix<T, 10, 1> right;
@@ -331,6 +359,13 @@ void CheckBaseMatrix<T>::check_dense_product_order(void) {
     const auto product = left * right;
     tester.expect_near(product.data, expected.data, T(0),
         "check dense product reduction order and rectangular pack tails.");
+
+    // Negation also runs on a rectangular pack. Check its final row and column.
+    left(8, 9) = T(0);
+    const auto negated = -left;
+    const T negative_zero_value = -T(0);
+    tester.expect_near(T(std::memcmp(&negated(8, 9), &negative_zero_value, sizeof(T)) == 0),
+        T(1), T(0), "check dense negation preserves negative zero at the pack tail.");
 
     // With one factor there are no further terms to accumulate.
     Matrix<T, 1, 1> negative_zero{{-T(0)}};
@@ -359,6 +394,7 @@ void CheckBaseMatrix<T>::check_dense_diag_integral_arithmetic(void) {
 
     const auto sum = a + b;
     const auto diff = a - b;
+    const auto negated = -a;
     const auto product = a * b;
     const auto diag_sum = d + e;
     const auto diag_diff = d - e;
@@ -385,6 +421,7 @@ void CheckBaseMatrix<T>::check_dense_diag_integral_arithmetic(void) {
             const int on_diag = i == j ? di : 0;
             check(sum.data[j][i], x + y, "check dense + dense.");
             check(diff.data[j][i], x - y, "check dense - dense.");
+            check(negated.data[j][i], -x, "check dense unary minus.");
             const int dot = a.data[0][i] * b.data[j][0] + a.data[1][i] * b.data[j][1];
             check(product.data[j][i], dot, "check dense * dense.");
             check(left_sum.data[j][i], x + on_diag, "check diag + dense.");

@@ -57,7 +57,7 @@ struct RowKernel<IndexPack<Columns...>, IndexPack<Positions...>> {
    * @tparam T Value type of the matrix and vector.
    * @tparam Columns Compile-time dense vector indices for the row entries.
    * @tparam Positions Compile-time CSR positions for the row entries.
-   * @param[in]  a Pointer to the values in the sparse matrix row.
+   * @param[in]  a Base address for the CSR value positions in this kernel.
    * @param[in]  b Pointer to the dense input vector.
    * @param[out] out Output value for this row.
    */
@@ -78,32 +78,35 @@ struct RowKernel<IndexPack<Columns...>, IndexPack<Positions...>> {
   }
 };
 
-// This compile-time adapter maps the complete CSR pattern to a row kernel that
-// can be shared by matching rows, other matrix sizes, and every output column.
+// Relative positions share code across matching CSR rows. Absolute positions
+// give the compiler fixed offsets from the start of the value array.
 template <typename Indices, typename Pointers, std::size_t Row,
-          typename Positions>
+          typename Positions, bool Absolute = false>
 struct RowDescriptor;
 
-template <typename Indices, typename Pointers, std::size_t Row,
+template <typename Indices, typename Pointers, std::size_t Row, bool Absolute,
           std::size_t... Positions>
-struct RowDescriptor<Indices, Pointers, Row, IndexPack<Positions...>> {
-  using type =
-      RowKernel<IndexPack<Indices::list[Pointers::list[Row] + Positions]...>,
-                IndexPack<Positions...>>;
+struct RowDescriptor<Indices, Pointers, Row, IndexPack<Positions...>,
+                     Absolute> {
+  using type = RowKernel<
+      IndexPack<Indices::list[Pointers::list[Row] + Positions]...>,
+      IndexPack<((Absolute ? Pointers::list[Row] : 0) + Positions)...>>;
 };
 
-template <typename Indices, typename Pointers, std::size_t Row>
+template <typename Indices, typename Pointers, std::size_t Row,
+          bool Absolute = false>
 using RowKernelFor = typename RowDescriptor<
     Indices, Pointers, Row,
-    typename MakeIndexPack<Pointers::list[Row + 1] -
-                           Pointers::list[Row]>::type>::type;
+    typename MakeIndexPack<Pointers::list[Row + 1] - Pointers::list[Row]>::type,
+    Absolute>::type;
 
-template <typename Indices, typename Pointers, std::size_t M, typename Rows>
+template <typename Indices, typename Pointers, std::size_t M, typename Rows,
+          bool Absolute = false>
 struct ColumnKernel;
 
-template <typename Indices, typename Pointers, std::size_t M,
+template <typename Indices, typename Pointers, std::size_t M, bool Absolute,
           std::size_t... Rows>
-struct ColumnKernel<Indices, Pointers, M, IndexPack<Rows...>> {
+struct ColumnKernel<Indices, Pointers, M, IndexPack<Rows...>, Absolute> {
   /**
    * @brief Computes one output column for all rows of a sparse matrix.
    *
@@ -122,8 +125,8 @@ struct ColumnKernel<Indices, Pointers, M, IndexPack<Rows...>> {
     // Match the original descending row traversal. Avoid even null + 0 for
     // the empty std::vector used to store an entirely empty sparse matrix.
     const int sequenced[] = {
-        0, (RowKernelFor<Indices, Pointers, M - 1 - Rows>::run(
-                Pointers::list[M - 1 - Rows] == 0
+        0, (RowKernelFor<Indices, Pointers, M - 1 - Rows, Absolute>::run(
+                Absolute || Pointers::list[M - 1 - Rows] == 0
                     ? a
                     : a + Pointers::list[M - 1 - Rows],
                 b, out[M - 1 - Rows]),
@@ -174,6 +177,21 @@ struct UsedIndexBounds {
   }
 };
 
+/** @brief Maximum combined output rows and stored terms for absolute slots. */
+constexpr std::size_t MAX_ABSOLUTE_SLOT_WORK = IndexRange::MAX_LEAF_SIZE *
+                                               IndexRange::MAX_LEAF_SIZE *
+                                               IndexRange::MAX_LEAF_SIZE;
+
+/** @brief Inline bounded CSR rows at fixed offsets for a single float column.
+ */
+template <typename T, std::size_t M, std::size_t N, std::size_t K,
+          typename Pointers>
+struct UseAbsoluteSlots
+    : std::integral_constant<
+          bool, std::is_same<T, float>::value && K == 1 && M != 0 && N != 0 &&
+                    M <= MAX_ABSOLUTE_SLOT_WORK &&
+                    Pointers::list[M] <= MAX_ABSOLUTE_SLOT_WORK - M> {};
+
 template <typename T> struct RunDispatch {
   /**
    * @brief Multiplies a compiled sparse matrix by a dense matrix.
@@ -201,7 +219,8 @@ template <typename T> struct RunDispatch {
     static_assert(UsedIndexBounds<Indices, Pointers, N>::rows(0, M),
                   "CSR column index outside dense input row range");
     using Kernel =
-        ColumnKernel<Indices, Pointers, M, typename MakeIndexPack<M>::type>;
+        ColumnKernel<Indices, Pointers, M, typename MakeIndexPack<M>::type,
+                     UseAbsoluteSlots<T, M, N, K, Pointers>::value>;
 
     // Each dense column is contiguous for both array and vector storage.
     // Preserve the original descending output-column traversal.
@@ -221,6 +240,35 @@ namespace SparseReduced {
 
 using TemplatesOperation::SparseDetail::IndexPack;
 using TemplatesOperation::SparseDetail::MakeIndexPack;
+
+/**
+ * @brief Selects coordinate kernels for small float matrices on Cortex-M4F.
+ *
+ * Other is the third dimension of a product, or one for unary/vector
+ * operations. Raw CSR rows may contain repeated columns. Bound the stored
+ * entries as well as the dimensions to keep template recursion shallow.
+ * Supply CheckedIndices for kernels that require valid CSR column indices.
+ */
+template <typename T, std::size_t Rows, std::size_t Cols, std::size_t Other,
+          typename Pointers, typename CheckedIndices = void,
+          bool Small =
+              (IndexRange::IsSmallFloatShape<T, Rows, Cols, Other>::value &&
+               Pointers::list[Rows] <=
+                   IndexRange::MAX_LEAF_SIZE * IndexRange::MAX_LEAF_SIZE)>
+struct UseSmallFloatKernel : std::false_type {};
+
+template <typename T, std::size_t Rows, std::size_t Cols, std::size_t Other,
+          typename Pointers, typename Indices>
+struct UseSmallFloatKernel<T, Rows, Cols, Other, Pointers, Indices, true>
+    : std::integral_constant<
+          bool,
+          RowUnroll::UsedIndexBounds<Indices, Pointers, Cols>::rows(0, Rows)> {
+};
+
+template <typename T, std::size_t Rows, std::size_t Cols, std::size_t Other,
+          typename Pointers>
+struct UseSmallFloatKernel<T, Rows, Cols, Other, Pointers, void, true>
+    : std::true_type {};
 
 // Generic Y_Type entry points also accept adapted or mixed-scalar outputs.
 // Keep those on the existing path rather than narrowing their public contract.
@@ -757,6 +805,81 @@ struct TransposeDiagonal {
 
 namespace DenseProduct {
 
+/**
+ * @brief Calculates one output of sparse * dense or dense * sparse transpose.
+ *
+ * Both the dense coordinates and the offsets into the CSR values are fixed.
+ * Sum in stored order, including duplicates, and write once per output.
+ */
+template <bool SparseLeft, std::size_t Slot, typename Output>
+struct GatherCell {
+  static constexpr std::size_t row = Slot % Output::ROWS;
+  static constexpr std::size_t col = Slot / Output::ROWS;
+  static constexpr std::size_t sparse_row = SparseLeft ? row : col;
+
+  template <typename T, std::size_t M, std::size_t N, typename Indices,
+            typename Pointers, typename Dense, std::size_t... Positions>
+  static void
+  accumulate(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &sparse,
+             const Dense &dense, Output &output, IndexPack<Positions...>) {
+    constexpr std::size_t start = Pointers::list[sparse_row];
+    T sum = static_cast<T>(0);
+    const int terms[] = {
+        0, (static_cast<void>(
+                sum +=
+                sparse.values[start + Positions] *
+                (SparseLeft ? dense(Indices::list[start + Positions], col)
+                            : dense(row, Indices::list[start + Positions]))),
+            0)...};
+    static_cast<void>(terms);
+    output(row, col) = sum;
+  }
+
+  template <typename T, std::size_t M, std::size_t N, typename Indices,
+            typename Pointers, typename Dense>
+  static void
+  run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &sparse,
+      const Dense &dense, Output &output) {
+    using Positions = typename MakeIndexPack<Pointers::list[sparse_row + 1] -
+                                             Pointers::list[sparse_row]>::type;
+    accumulate(sparse, dense, output, Positions{});
+  }
+};
+
+/** @brief Visits output columns and their rows in the original descending
+ * order. */
+template <bool SparseLeft, typename Sparse, typename Dense, typename Output,
+          std::size_t... Slots>
+inline void gather_cells(const Sparse &sparse, const Dense &dense,
+                         Output &output, IndexPack<Slots...>) {
+  const int cells[] = {
+      0, (GatherCell<SparseLeft, sizeof...(Slots) - 1 - Slots, Output>::run(
+              sparse, dense, output),
+          0)...};
+  static_cast<void>(cells);
+}
+
+/** @brief Multiplies each sparse row by each dense column. */
+struct SmallSparseDense {
+  template <typename Sparse, typename Dense, typename Output>
+  static void run(const Sparse &sparse, const Dense &dense, Output &output) {
+    gather_cells<true>(
+        sparse, dense, output,
+        typename MakeIndexPack<Output::ROWS * Output::COLS>::type{});
+  }
+};
+
+/** @brief Multiplies each dense row by each row of the untransposed CSR input.
+ */
+struct SmallDenseSparseTranspose {
+  template <typename Sparse, typename Dense, typename Output>
+  static void run(const Dense &dense, const Sparse &sparse, Output &output) {
+    gather_cells<false>(
+        sparse, dense, output,
+        typename MakeIndexPack<Output::ROWS * Output::COLS>::type{});
+  }
+};
+
 // Keep complete CSR types in these adapters; arithmetic kernels carry only
 // the column indices and relative positions of the row being processed.
 template <template <typename, typename> class Kernel, typename Indices,
@@ -1133,9 +1256,34 @@ template <typename T, std::size_t M, std::size_t N, typename Indices,
 struct Descriptor<CompiledSparseMatrix<T, M, N, Indices, Pointers>> {
   using Index = Indices;
   using Pointer = Pointers;
+  using SmallFloatKernel = UseSmallFloatKernel<T, M, N, 1, Pointers>;
   static constexpr std::size_t rows = M;
   static constexpr std::size_t columns = N;
 };
+
+/** @brief Preserve the coordinate implementation for bool and adapted outputs.
+ */
+template <bool SupportsPack, typename A, typename B, typename Output>
+struct UseCoordinateProduct : std::true_type {};
+
+/** @brief Bound both input patterns and the caller's sparse output pattern. */
+template <typename A, typename B, typename Output>
+struct UseCoordinateProduct<true, A, B, Output>
+    : std::integral_constant<bool,
+                             Descriptor<A>::SmallFloatKernel::value &&
+                                 Descriptor<B>::SmallFloatKernel::value &&
+                                 Descriptor<Output>::SmallFloatKernel::value> {
+};
+
+/** @brief Select the arithmetic kernel for ordinary and transposed products. */
+template <typename T, std::size_t M, std::size_t K, typename Kernel,
+          typename Legacy, typename A, typename B, typename Output>
+inline void compute(const A &a, const B &b, Output &out) {
+  constexpr bool supports_pack =
+      !std::is_same<T, bool>::value && SupportsOutput<Output, T, M, K>::value;
+  Select<UseCoordinateProduct<supports_pack, A, B, Output>::value>::
+      template run<Kernel, Legacy>(a, b, out);
+}
 
 // Function arguments, rather than template positions, perform the searches.
 // Repeated input columns remain separate contributions in their stored order.

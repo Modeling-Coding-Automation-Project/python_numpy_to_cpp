@@ -29,6 +29,32 @@ template <typename T> struct UsePack : IsBuiltinScalar<T> {};
 template <typename T> struct UsePack<Complex<T>> : IsBuiltinScalar<T> {};
 #endif
 
+/** @brief Maximum number of indices expanded in a single range leaf. */
+constexpr std::size_t MAX_LEAF_SIZE = 8;
+
+/** @brief Whether each axis of a float calculation fits in one nonempty leaf.
+ */
+template <typename T, std::size_t M, std::size_t N, std::size_t K>
+struct IsSmallFloatShape
+    : std::integral_constant<bool, std::is_same<T, float>::value && M != 0 &&
+                                       M <= MAX_LEAF_SIZE && N != 0 &&
+                                       N <= MAX_LEAF_SIZE && K != 0 &&
+                                       K <= MAX_LEAF_SIZE> {};
+
+/**
+ * @brief Selects the bounded pack kernel for a fixed arithmetic shape.
+ *
+ * For float shapes that fit in one leaf on each axis, the coordinate
+ * templates let Arm GCC keep a dot product in a register on Cortex-M4F.
+ * Bound each axis separately, including the inner dimension of a product.
+ * Empty float shapes use packs since the coordinate kernels start at size - 1.
+ */
+template <typename T, std::size_t M, std::size_t N = 1, std::size_t K = 1>
+struct UseArithmeticPack
+    : std::integral_constant<bool, UsePack<T>::value &&
+                                       !IsSmallFloatShape<T, M, N, K>::value> {
+};
+
 /** @brief Adds a product to the accumulator with the element's += operator. */
 template <bool ConvertSum> struct Accumulate {
   template <typename T, typename Product>
@@ -57,7 +83,8 @@ inline void visit(std::size_t first, const Function &function,
 }
 
 /** @brief Splits a range until each leaf fits in a short parameter pack. */
-template <std::size_t Count, bool Leaf = (Count <= 8)> struct Range {
+template <std::size_t Count, bool Leaf = (Count <= MAX_LEAF_SIZE)>
+struct Range {
   template <typename Function>
   static inline void run(std::size_t first, const Function &function) {
     Range<Count / 2>::run(first, function);

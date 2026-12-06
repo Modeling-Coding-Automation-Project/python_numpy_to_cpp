@@ -46,6 +46,28 @@ namespace StaticSparseTests {
 
 using namespace Base::Matrix;
 
+using SparseReduced::UseSmallFloatKernel;
+using OneEntry = CSRPointers<0, 1>;
+static_assert(
+    UseSmallFloatKernel<float, 1, 8, 8, OneEntry, CSRIndices<7>>::value,
+    "Small float products use coordinate templates");
+static_assert(!UseSmallFloatKernel<float, 1, 8, 9, OneEntry>::value &&
+                  !UseSmallFloatKernel<float, 1, 0, 1, OneEntry>::value &&
+                  !UseSmallFloatKernel<double, 1, 8, 8, OneEntry>::value,
+              "Large, empty and double products keep the shared kernel");
+static_assert(!UseSmallFloatKernel<float, 1, 1, 1, CSRPointers<0, 1024>>::value,
+              "Duplicate CSR entries must not trigger deep template recursion");
+static_assert(
+    !UseSmallFloatKernel<float, 1, 1, 1, OneEntry, CSRIndices<1>>::value,
+    "Checked products must retain their CSR bounds validation");
+using RowUnroll::UseAbsoluteSlots;
+static_assert(
+    UseAbsoluteSlots<float, 1, 9, 1, CSRPointers<0, 511>>::value &&
+        !UseAbsoluteSlots<float, 1, 9, 1, CSRPointers<0, 512>>::value &&
+        !UseAbsoluteSlots<float, 1, 9, 2, OneEntry>::value &&
+        !UseAbsoluteSlots<double, 1, 9, 1, OneEntry>::value,
+    "Absolute CSR offsets are bounded and apply to a single float column");
+
 using LegacyDiagonal9 = typename TemplatesOperation::IndexedRepeatColumnAvailable<
     9, 9, 8, TemplatesOperation::GenerateIndexedTrueColumnAvailable<9, 8>>::type;
 static_assert(std::is_same<DiagAvailable<9>, LegacyDiagonal9>::value,
@@ -479,6 +501,45 @@ inline void check_multiply_contracts() {
       "Bool multiplication must process multiple output columns");
   tester.expect_near(product.template get<1, 1>() ? 1.0 : 0.0, 1.0, 0.0,
                      "Bool multiplication must preserve the last column");
+  tester.throw_error_if_test_failed();
+}
+
+inline void check_aliased_gather() {
+  Tester::MCAPTester<float> tester;
+  // When input and output coincide, row 2 must read the original row 1
+  // before the empty row clears it. Row 0 then reads the cleared value.
+  using Sparse = CompiledSparseMatrix<float, 3, 3, CSRIndices<1, 0, 1>,
+                                      CSRPointers<0, 1, 1, 3>>;
+  Sparse sparse{2.0f, 3.0f, 4.0f};
+  Matrix<float, 3, 1> column{{1.0f}, {2.0f}, {3.0f}};
+  Matrix<float, 1, 3> row{{1.0f, 2.0f, 3.0f}};
+  SparseMatrixMultiplyDenseMatrix::compute(sparse, column, column);
+  DenseMatrixMultiplySparseTranspose::compute(row, sparse, row);
+  const Matrix<float, 3, 1> expected_column{{0.0f}, {0.0f}, {11.0f}};
+  const Matrix<float, 1, 3> expected_row{{0.0f, 0.0f, 11.0f}};
+  tester.expect_near(column.data, expected_column.data, 0.0f,
+                     "Sparse times dense must keep the in-place row order");
+  tester.expect_near(
+      row.data, expected_row.data, 0.0f,
+      "Dense times sparse transpose must keep the in-place column order");
+  tester.throw_error_if_test_failed();
+}
+
+inline void check_sparse_single_column_product() {
+  // The second populated row starts at slot 3. Duplicate columns and a
+  // cancellation in the first row distinguish stored order from column order.
+  using Sparse =
+      CompiledSparseMatrix<float, 9, 3, CSRIndices<1, 1, 0, 2, 0, 1, 2>,
+                           CSRPointers<0, 0, 3, 3, 3, 7, 7, 7, 7, 7>>;
+  Sparse sparse{1.e20f, -1.e20f, 3.0f, 2.0f, 1.0f, 4.0f, -1.0f};
+  const Matrix<float, 3, 1> ones{{1.0f}, {1.0f}, {1.0f}};
+  const Matrix<float, 9, 1> expected{{0}, {3}, {0}, {0}, {6},
+                                     {0}, {0}, {0}, {0}};
+  const auto product = sparse * ones;
+  Tester::MCAPTester<float> tester;
+  tester.expect_near(
+      product.data, expected.data, 0.0f,
+      "Single-column product must preserve CSR offsets and summation order");
   tester.throw_error_if_test_failed();
 }
 
@@ -1304,6 +1365,8 @@ inline void run_all() {
   check_multiply<Complex<double>>();
   check_multiply<Complex<float>>();
   check_multiply_contracts();
+  check_aliased_gather();
+  check_sparse_single_column_product();
   ExtendedKernelTests::check_elementwise_and_mixed<double>();
   ExtendedKernelTests::check_elementwise_and_mixed<float>();
   ExtendedKernelTests::check_elementwise_and_mixed<Complex<double>>();

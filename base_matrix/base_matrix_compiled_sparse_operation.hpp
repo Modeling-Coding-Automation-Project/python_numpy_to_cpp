@@ -204,8 +204,9 @@ compute(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &A,
 #else // BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 
   using Legacy = Column<T, M, N, CSRIndices, CSRPointers, M - 1>;
-  SparseReduced::Select<std::is_same<T, bool>::value>::template run<
-      SparseReduced::Elementwise::Negate, Legacy>(A, Y);
+  using Small = SparseReduced::UseSmallFloatKernel<T, M, N, 1, CSRPointers>;
+  SparseReduced::Select<std::is_same<T, bool>::value || Small::value>::
+      template run<SparseReduced::Elementwise::Negate, Legacy>(A, Y);
 
 #endif // BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 }
@@ -563,8 +564,13 @@ compute(const CompiledSparseMatrix<T, M, N, CSRIndices_A, CSRPointers_A> &A,
 
 #else // BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 
-  // vector<bool> has no usable data(), so bool keeps the recursive path.
-  Select<std::is_same<T, bool>::value>::run(A, B, Y);
+  using Small = SparseReduced::UseSmallFloatKernel<T, M, N, K, CSRPointers_A,
+                                                   CSRIndices_A>;
+  using Kernel =
+      typename std::conditional<Small::value,
+                                SparseReduced::DenseProduct::SmallSparseDense,
+                                Select<std::is_same<T, bool>::value>>::type;
+  Kernel::run(A, B, Y);
 
 #endif // BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 }
@@ -917,9 +923,10 @@ compute(const Matrix<T, M, N> &A,
 #else // BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
   using Kernel = SparseReduced::DenseProduct::DenseSparse<false>;
   using Legacy = Row<T, M, N, K, CSRIndices_B, CSRPointers_B, N - 1>;
-  SparseReduced::Select<std::is_same<T, bool>::value>::template run<Kernel,
-                                                                    Legacy>(
-      A, B, Y);
+  using Small = SparseReduced::UseSmallFloatKernel<T, N, K, M, CSRPointers_B,
+                                                   CSRIndices_B>;
+  SparseReduced::Select<std::is_same<T, bool>::value ||
+                        Small::value>::template run<Kernel, Legacy>(A, B, Y);
 
 #endif // BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 }
@@ -3205,9 +3212,9 @@ compute(const CompiledSparseMatrix<T, M, N, CSRIndices_A, CSRPointers_A> &A,
 
   using Kernel = SparseReduced::DenseProduct::SparseVector;
   using Legacy = List<T, M, N, CSRIndices_A, CSRPointers_A, M - 1>;
-  SparseReduced::Select<std::is_same<T, bool>::value>::template run<Kernel,
-                                                                    Legacy>(
-      A, b, y);
+  using Small = SparseReduced::UseSmallFloatKernel<T, M, N, 1, CSRPointers_A>;
+  SparseReduced::Select<std::is_same<T, bool>::value ||
+                        Small::value>::template run<Kernel, Legacy>(A, b, y);
 
 #endif // BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 }
@@ -3437,9 +3444,9 @@ compute(const ColVector<T, N> &a,
 
   using Kernel = SparseReduced::DenseProduct::ColVectorSparse;
   using Legacy = List<T, N, K, CSRIndices_B, CSRPointers_B, N - 1>;
-  SparseReduced::Select<std::is_same<T, bool>::value>::template run<Kernel,
-                                                                    Legacy>(
-      a, B, y);
+  using Small = SparseReduced::UseSmallFloatKernel<T, N, K, 1, CSRPointers_B>;
+  SparseReduced::Select<std::is_same<T, bool>::value ||
+                        Small::value>::template run<Kernel, Legacy>(a, B, y);
 
 #endif // BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 }
@@ -3749,9 +3756,10 @@ compute(const CompiledSparseMatrix<T, M, N, CSRIndices_A, CSRPointers_A> &A,
 
   using Kernel = SparseReduced::DenseProduct::SparseDenseTranspose;
   using Legacy = Row<T, M, N, K, CSRIndices_A, CSRPointers_A, K - 1>;
-  SparseReduced::Select<std::is_same<T, bool>::value>::template run<Kernel,
-                                                                    Legacy>(
-      A, B, Y);
+  using Small = SparseReduced::UseSmallFloatKernel<T, M, N, K, CSRPointers_A,
+                                                   CSRIndices_A>;
+  SparseReduced::Select<std::is_same<T, bool>::value ||
+                        Small::value>::template run<Kernel, Legacy>(A, B, Y);
 
 #endif // BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 }
@@ -4228,9 +4236,7 @@ compute(const CompiledSparseMatrix<T, M, N, CSRIndices_A, CSRPointers_A> &A,
       SparseReduced::ProductDetail::Ordinary>;
   using Legacy = Row<T, M, N, K, CSRIndices_A, CSRPointers_A, CSRIndices_B,
                      CSRPointers_B, CSRIndices_Y, CSRPointers_Y>;
-  SparseReduced::Select<std::is_same<T, bool>::value>::template run<Kernel,
-                                                                    Legacy>(
-      A, B, Y);
+  SparseReduced::ProductDetail::compute<T, M, K, Kernel, Legacy>(A, B, Y);
 
 #endif // BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 }
@@ -4710,9 +4716,7 @@ compute(const CompiledSparseMatrix<T, N, M, CSRIndices_A, CSRPointers_A> &A,
       SparseReduced::ProductDetail::TransposeLeft>;
   using Legacy = Row<T, M, N, K, CSRIndices_A, CSRPointers_A, CSRIndices_B,
                      CSRPointers_B, Y_Type>;
-  SparseReduced::Select<std::is_same<T, bool>::value ||
-                        !SparseReduced::SupportsOutput<Y_Type, T, M, K>::
-                            value>::template run<Kernel, Legacy>(A, B, Y);
+  SparseReduced::ProductDetail::compute<T, M, K, Kernel, Legacy>(A, B, Y);
 
 #endif // BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 }
@@ -5289,9 +5293,7 @@ compute(const CompiledSparseMatrix<T, M, N, CSRIndices_A, CSRPointers_A> &A,
       SparseReduced::ProductDetail::TransposeRight>;
   using Legacy = Row<T, M, N, K, CSRIndices_A, CSRPointers_A, CSRIndices_B,
                      CSRPointers_B, Y_Type, K - 1>;
-  SparseReduced::Select<std::is_same<T, bool>::value ||
-                        !SparseReduced::SupportsOutput<Y_Type, T, M, K>::
-                            value>::template run<Kernel, Legacy>(A, B, Y);
+  SparseReduced::ProductDetail::compute<T, M, K, Kernel, Legacy>(A, B, Y);
 
 #endif // BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 }
@@ -6379,8 +6381,11 @@ compute(const Matrix<T, M, K> &A,
 
 #else // BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 
-  using Kernel = SparseReduced::DenseProduct::DenseSparseTranspose;
   using Legacy = Row<T, M, N, K, CSRIndices_B, CSRPointers_B, N - 1>;
+  using Small = SparseReduced::UseSmallFloatKernel<T, N, K, M, CSRPointers_B>;
+  using Kernel = typename std::conditional<
+      Small::value, SparseReduced::DenseProduct::SmallDenseSparseTranspose,
+      SparseReduced::DenseProduct::DenseSparseTranspose>::type;
   SparseReduced::Select<std::is_same<T, bool>::value>::template run<Kernel,
                                                                     Legacy>(
       A, B, Y);
@@ -6676,9 +6681,10 @@ compute(const Matrix<T, N, M> &A,
   using Kernel = SparseReduced::DenseProduct::DenseSparse<true>;
   using Legacy =
       OuterLoop<T, M, N, K, CSRIndices_B, CSRPointers_B, N - 1, K - 1>;
-  SparseReduced::Select<std::is_same<T, bool>::value>::template run<Kernel,
-                                                                    Legacy>(
-      A, B, Y);
+  using Small = SparseReduced::UseSmallFloatKernel<T, N, K, M, CSRPointers_B,
+                                                   CSRIndices_B>;
+  SparseReduced::Select<std::is_same<T, bool>::value ||
+                        Small::value>::template run<Kernel, Legacy>(A, B, Y);
 
 #endif // BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 }
@@ -6978,9 +6984,10 @@ compute(const CompiledSparseMatrix<T, N, M, CSRIndices_A, CSRPointers_A> &A,
 
   using Kernel = SparseReduced::DenseProduct::SparseTransposeDense;
   using Legacy = Row<T, N, M, K, CSRIndices_A, CSRPointers_A, K - 1>;
-  SparseReduced::Select<std::is_same<T, bool>::value>::template run<Kernel,
-                                                                    Legacy>(
-      A, B, Y);
+  using Small = SparseReduced::UseSmallFloatKernel<T, N, M, K, CSRPointers_A,
+                                                   CSRIndices_A>;
+  SparseReduced::Select<std::is_same<T, bool>::value ||
+                        Small::value>::template run<Kernel, Legacy>(A, B, Y);
 
 #endif // BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 }

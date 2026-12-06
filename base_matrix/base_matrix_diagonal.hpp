@@ -417,15 +417,16 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
  * @param result The resulting diagonal matrix after addition.
  */
 template <typename T, std::size_t M>
-inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
-compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
-        DiagMatrix<T, M> &result) {
+inline
+    typename std::enable_if<!IndexRange::UseArithmeticPack<T, M>::value>::type
+    compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
+            DiagMatrix<T, M> &result) {
   Core<T, M, M - 1>::compute(A, B, result);
 }
 
 /** @brief Computes diagonal entries in descending order using bounded packs. */
 template <typename T, std::size_t M>
-inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+inline typename std::enable_if<IndexRange::UseArithmeticPack<T, M>::value>::type
 compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
         DiagMatrix<T, M> &result) {
   IndexRange::apply<M>([&](std::size_t offset) {
@@ -521,14 +522,15 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
  * @param result The resulting dense matrix after addition.
  */
 template <typename T, std::size_t M>
-inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
-compute(const DiagMatrix<T, M> &A, Matrix<T, M, M> &result) {
+inline
+    typename std::enable_if<!IndexRange::UseArithmeticPack<T, M>::value>::type
+    compute(const DiagMatrix<T, M> &A, Matrix<T, M, M> &result) {
   Core<T, M, M - 1>::compute(A, result);
 }
 
 /** @brief Updates the dense diagonal with a bounded index pack. */
 template <typename T, std::size_t M>
-inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+inline typename std::enable_if<IndexRange::UseArithmeticPack<T, M>::value>::type
 compute(const DiagMatrix<T, M> &A, Matrix<T, M, M> &result) {
   IndexRange::apply<M>([&](std::size_t i) {
     result.data[i][i] = static_cast<T>(result.data[i][i]) + A[i];
@@ -733,15 +735,16 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
  * @param result The resulting diagonal matrix after subtraction.
  */
 template <typename T, std::size_t M>
-inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
-compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
-        DiagMatrix<T, M> &result) {
+inline
+    typename std::enable_if<!IndexRange::UseArithmeticPack<T, M>::value>::type
+    compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
+            DiagMatrix<T, M> &result) {
   Core<T, M, M - 1>::compute(A, B, result);
 }
 
 /** @brief Computes diagonal entries in descending order using bounded packs. */
 template <typename T, std::size_t M>
-inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+inline typename std::enable_if<IndexRange::UseArithmeticPack<T, M>::value>::type
 compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
         DiagMatrix<T, M> &result) {
   IndexRange::apply<M>([&](std::size_t offset) {
@@ -841,34 +844,6 @@ inline void compute(const Matrix<T, M, M> &A, Matrix<T, M, M> &result) {
   Core<T, M, M - 1>::compute(A, result);
 }
 
-/** @brief Boolean conversion of the negated integer preserves the input bit. */
-template <std::size_t M, typename Mode>
-inline Matrix<bool, M, M> negate(const Matrix<bool, M, M> &B, Mode) {
-  return B;
-}
-
-/** @brief Negates all dense entries before updating the diagonal. */
-template <typename T, std::size_t M>
-inline typename std::enable_if<!std::is_same<T, bool>::value,
-                               Matrix<T, M, M>>::type
-negate(const Matrix<T, M, M> &B, std::true_type) {
-  Matrix<T, M, M> result;
-  IndexRange::apply<M>([&](std::size_t j) {
-    IndexRange::apply<M>(
-        [&](std::size_t i) { result.data[j][i] = -B.data[j][i]; });
-  });
-  return result;
-}
-
-/** @brief Uses the original unary operation for conventional or custom types.
- */
-template <typename T, std::size_t M>
-inline typename std::enable_if<!std::is_same<T, bool>::value,
-                               Matrix<T, M, M>>::type
-negate(const Matrix<T, M, M> &B, std::false_type) {
-  return -B;
-}
-
 } // namespace DiagMatrixSubMatrix
 
 /**
@@ -884,8 +859,9 @@ negate(const Matrix<T, M, M> &B, std::false_type) {
 template <typename T, std::size_t M>
 inline Matrix<T, M, M> operator-(const DiagMatrix<T, M> &A,
                                  const Matrix<T, M, M> &B) {
+  Matrix<T, M, M> result = -B;
+
 #ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
-  Matrix<T, M, M> result = DiagMatrixSubMatrix::negate(B, std::false_type{});
 
   for (std::size_t i = 0; i < M; ++i) {
     DiagonalOperation::add_assign(result(i, i), A[i]);
@@ -893,8 +869,6 @@ inline Matrix<T, M, M> operator-(const DiagMatrix<T, M> &A,
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-  Matrix<T, M, M> result =
-      DiagMatrixSubMatrix::negate(B, IndexRange::UsePack<T>{});
   DiagMatrixAddMatrix::compute<T, M>(A, result);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
@@ -954,14 +928,15 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
  * @param result The resulting dense matrix after subtraction.
  */
 template <typename T, std::size_t M>
-inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
-compute(const DiagMatrix<T, M> &A, Matrix<T, M, M> &result) {
+inline
+    typename std::enable_if<!IndexRange::UseArithmeticPack<T, M>::value>::type
+    compute(const DiagMatrix<T, M> &A, Matrix<T, M, M> &result) {
   Core<T, M, M - 1>::compute(A, result);
 }
 
 /** @brief Updates the dense diagonal with a bounded index pack. */
 template <typename T, std::size_t M>
-inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+inline typename std::enable_if<IndexRange::UseArithmeticPack<T, M>::value>::type
 compute(const DiagMatrix<T, M> &A, Matrix<T, M, M> &result) {
   IndexRange::apply<M>([&](std::size_t i) {
     result.data[i][i] = static_cast<T>(result.data[i][i]) - A[i];
@@ -1267,15 +1242,16 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
  * @param result The resulting diagonal matrix after multiplication.
  */
 template <typename T, std::size_t M>
-inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
-compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
-        DiagMatrix<T, M> &result) {
+inline
+    typename std::enable_if<!IndexRange::UseArithmeticPack<T, M>::value>::type
+    compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
+            DiagMatrix<T, M> &result) {
   Core<T, M, M - 1>::compute(A, B, result);
 }
 
 /** @brief Computes diagonal entries in descending order using bounded packs. */
 template <typename T, std::size_t M>
-inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+inline typename std::enable_if<IndexRange::UseArithmeticPack<T, M>::value>::type
 compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
         DiagMatrix<T, M> &result) {
   IndexRange::apply<M>([&](std::size_t offset) {
@@ -1419,7 +1395,8 @@ template <typename T, std::size_t M, std::size_t N> struct Row<T, M, N, 0> {
  * @param result The resulting dense matrix after multiplication.
  */
 template <typename T, std::size_t M, std::size_t N>
-inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
+inline typename std::enable_if<
+    !IndexRange::UseArithmeticPack<T, M, N>::value>::type
 compute(const DiagMatrix<T, M> &A, const Matrix<T, M, N> &B,
         Matrix<T, M, N> &result) {
   Row<T, M, N, M - 1>::compute(A, B, result);
@@ -1428,9 +1405,10 @@ compute(const DiagMatrix<T, M> &A, const Matrix<T, M, N> &B,
 /** @brief Scales each row by its left diagonal entry, working one column at a
  * time. */
 template <typename T, std::size_t M, std::size_t N>
-inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
-compute(const DiagMatrix<T, M> &A, const Matrix<T, M, N> &B,
-        Matrix<T, M, N> &result) {
+inline
+    typename std::enable_if<IndexRange::UseArithmeticPack<T, M, N>::value>::type
+    compute(const DiagMatrix<T, M> &A, const Matrix<T, M, N> &B,
+            Matrix<T, M, N> &result) {
   IndexRange::apply<N>([&](std::size_t j) {
     IndexRange::apply<M>([&](std::size_t i) {
       result.data[j][i] =
@@ -1575,7 +1553,8 @@ template <typename T, std::size_t L, std::size_t M> struct Row<T, L, M, 0> {
  * @param result The resulting dense matrix after multiplication.
  */
 template <typename T, std::size_t L, std::size_t M>
-inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
+inline typename std::enable_if<
+    !IndexRange::UseArithmeticPack<T, L, M>::value>::type
 compute(const Matrix<T, L, M> &A, const DiagMatrix<T, M> &B,
         Matrix<T, L, M> &result) {
   Row<T, L, M, L - 1>::compute(A, B, result);
@@ -1584,9 +1563,10 @@ compute(const Matrix<T, L, M> &A, const DiagMatrix<T, M> &B,
 /** @brief Scales each column by its right diagonal entry using bounded row
  * packs. */
 template <typename T, std::size_t L, std::size_t M>
-inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
-compute(const Matrix<T, L, M> &A, const DiagMatrix<T, M> &B,
-        Matrix<T, L, M> &result) {
+inline
+    typename std::enable_if<IndexRange::UseArithmeticPack<T, L, M>::value>::type
+    compute(const Matrix<T, L, M> &A, const DiagMatrix<T, M> &B,
+            Matrix<T, L, M> &result) {
   IndexRange::apply<M>([&](std::size_t j) {
     IndexRange::apply<L>([&](std::size_t i) {
       result.data[j][i] =
