@@ -35,6 +35,7 @@ public:
     void check_python_numpy_convolve(void);
     void check_classification_and_clip(void);
     void check_differences_and_sums(void);
+    void check_interp(void);
     void check_search_and_selection(void);
     void check_dot(void);
 
@@ -71,6 +72,7 @@ void CheckPythonNumpy<T>::calc(void) {
     check_python_numpy_convolve();
     check_classification_and_clip();
     check_differences_and_sums();
+    check_interp();
     check_search_and_selection();
     check_dot();
 }
@@ -5949,6 +5951,74 @@ void CheckPythonNumpy<T>::check_differences_and_sums(void) {
     tester.expect_near(cumsum(overflow)(0, 1) == min_value, true, 0, "signed sum wraps");
     tester.expect_near(diff(make_DenseMatrix<1, 2>(max_value, min_value))(0, 0) == 1,
         true, 0, "signed difference wraps");
+    tester.throw_error_if_test_failed();
+}
+
+template <typename T>
+void CheckPythonNumpy<T>::check_interp(void) {
+    using namespace PythonNumpy;
+    using NumpyFunctionTests::expect_matrix;
+    MCAPTester<T> tester;
+    const T inf = std::numeric_limits<T>::infinity();
+    const T nan = std::numeric_limits<T>::quiet_NaN();
+    const auto xp = make_DenseMatrix<1, 3>(-2, 0, 4);
+    const auto fp = make_DenseMatrix<3, 1>(T(8), T(2), T(5));
+    const auto x = make_DenseMatrix<2, 3>(T(-3), T(0), T(1), T(4), T(-1), T(9));
+
+    static_assert(std::is_same<decltype(interp(T(1), xp, fp)), double>::value,
+        "Real interpolation returns double.");
+    static_assert(std::is_same<decltype(interp(x, xp, fp)), DenseMatrix_Type<double, 2, 3>>::value,
+        "Interpolated matrices have the shape of the queries.");
+    expect_matrix(tester, interp(x, xp, fp), {{8.0, 2.0, 2.75}, {5.0, 5.0, 5.0}},
+        "unsorted queries, exact knots, and endpoint extension");
+    tester.expect_near(interp(-1, xp.transpose(), fp.transpose()), T(5), 0,
+        "column coordinates and row values");
+    const auto integer_xp = make_DenseMatrix<1, 2>(0, 4);
+    const auto unsigned_fp = make_DenseMatrix<1, 2>(4u, 1u);
+    tester.expect_near(interp(1, integer_xp, unsigned_fp), T(3.25), 0,
+        "integer inputs with a decreasing unsigned sample value");
+    tester.expect_near(interp(T(1), make_DenseMatrix<1, 2>(T(0), T(3)),
+        make_DenseMatrix<1, 2>(T(0), T(1))) == 1.0 / 3.0, true, 0,
+        "interpolation uses double precision for float inputs");
+
+    expect_matrix(tester, interp(make_DiagMatrix<2>(T(-1), T(1)), xp, fp),
+        {{5.0, 2.0}, {2.0, 2.75}}, "interpolated structural zeros in a diagonal matrix");
+    using Pattern = SparseAvailable<ColumnAvailable<false, true>, ColumnAvailable<false, false>>;
+    expect_matrix(tester, interp(make_SparseMatrix<Pattern>(T(1)), xp, fp),
+        {{2.0, 2.75}, {2.0, 2.0}}, "interpolated structural zeros in a sparse matrix");
+    const DenseMatrix_Type<T, 0, 1> empty;
+    tester.expect_near(interp(empty, xp, fp).size() == 0, true, 0, "empty query vector");
+
+    tester.expect_near(interp(-inf, xp, fp) == 8 && interp(inf, xp, fp) == 5 &&
+        PythonNumpy::isnan(interp(nan, xp, fp)), true, 0, "infinite and NaN queries");
+    const auto single_xp = make_DenseMatrix<1, 1>(T(2));
+    const auto single_fp = make_DenseMatrix<1, 1>(T(-3));
+    expect_matrix(tester, interp(make_DenseMatrix<1, 4>(-inf, T(2), inf, nan), single_xp, single_fp),
+        {{-3, -3, -3, -3}}, "one sample gives a constant including for a NaN query");
+    const auto nan_neighbors = make_DenseMatrix<1, 3>(nan, T(7), nan);
+    tester.expect_near(interp(0, xp, nan_neighbors) == 7 && PythonNumpy::isnan(interp(1, xp, nan_neighbors)),
+        true, 0, "exact knot beside a NaN sample");
+    const auto infinite_fp = make_DenseMatrix<1, 2>(inf, T(4));
+    tester.expect_near(interp(1, integer_xp, infinite_fp) == inf &&
+        interp(1, integer_xp, make_DenseMatrix<1, 2>(inf, inf)) == inf,
+        true, 0, "interpolation with infinite sample values");
+    tester.expect_near(interp(0, make_DenseMatrix<1, 2>(-inf, T(4)), unsigned_fp) == 1,
+        true, 0, "interpolation from a negative infinite coordinate");
+
+    const auto complex_fp = make_DenseMatrix<1, 2>(Complex<T>(1, 2), Complex<T>(9, -2));
+    static_assert(std::is_same<decltype(interp(1, integer_xp, complex_fp)), Complex<double>>::value,
+        "Complex interpolation returns Complex<double>.");
+    const auto complex_x = make_DenseMatrix<2, 1>(T(1), nan);
+    const auto result = interp(complex_x, integer_xp, complex_fp);
+    static_assert(std::is_same<typename std::decay<decltype(result)>::type,
+        DenseMatrix_Type<Complex<double>, 2, 1>>::value, "Complex matrix result has the query shape.");
+    tester.expect_near(result(0, 0).real == 3 && result(0, 0).imag == 1 &&
+        PythonNumpy::isnan(result(1, 0).real) && result(1, 0).imag == 0,
+        true, 0, "complex interpolation and NaN query");
+    const auto partial_nan = make_DenseMatrix<1, 2>(Complex<T>(nan, 2), Complex<T>(9, -2));
+    const auto between = interp(1, integer_xp, partial_nan);
+    tester.expect_near(PythonNumpy::isnan(between.real) && between.imag == 1, true, 0,
+        "a NaN real sample preserves interpolation of the imaginary component");
     tester.throw_error_if_test_failed();
 }
 

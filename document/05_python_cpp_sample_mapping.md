@@ -10,7 +10,7 @@
 | `arithmetic_operation.py` | `arithmetic_operation.cpp` | 行列生成・積・転置・ゼロ/1/定数埋め |
 | `concatenation.py` | `concatenation.cpp` | 縦横連結、block、tile |
 | [matrix_action.py](../sample/matrix_action.py) | [matrix_action.cpp](../sample/matrix_action.cpp) | reshape、部分置換、ノルム、要素積、内積、挿入位置の探索、条件選択、非ゼロ位置 |
-| [math_operation.py](../sample/math_operation.py) | [math_operation.cpp](../sample/math_operation.cpp) | 有限値・無限大・NaN の判定、範囲制限、差分、累積和、畳み込み |
+| [math_operation.py](../sample/math_operation.py) | [math_operation.cpp](../sample/math_operation.cpp) | 有限値・無限大・NaN の判定、範囲制限、差分、累積和、線形補間、畳み込み |
 | `left_divide.py` | `left_divide.cpp` | 連立方程式 `solve` |
 | `inverse.py` | `inverse.cpp` | 逆行列 `inv` |
 | `cholesky.py` | `cholesky.cpp` | Cholesky 分解 |
@@ -57,6 +57,7 @@
 | `np.diff(A)` / `np.diff(A, axis=0)` | `diff(A)` / `diff_axis0(A)` |
 | `np.cumsum(A)` | `cumsum(A)` |
 | `np.cumsum(A, axis=0)` / `np.cumsum(A, axis=1)` | `cumsum_axis0(A)` / `cumsum_axis1(A)` |
+| `np.interp(x, xp, fp)` | `interp(x, xp, fp)` |
 | `np.convolve(a, v, mode="full")` / `"same"` / `"valid"` | `convolve_full(a, v)` / `convolve_same(a, v)` / `convolve_valid(a, v)` |
 
 > 補足: `python_numpy` の数学関数は、スカラーだけでなく行列も引数に取れます。

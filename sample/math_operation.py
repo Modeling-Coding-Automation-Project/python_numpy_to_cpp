@@ -52,6 +52,12 @@ print_matrix("cumsum", np.cumsum(data).reshape(-1, 1))
 print_matrix("cumsum_axis0", np.cumsum(data, axis=0))
 print_matrix("cumsum_axis1", np.cumsum(data, axis=1))
 
+# Linear interpolation on unevenly spaced sample points
+xp = np.array([0.0, 2.0, 5.0])
+fp = np.array([10.0, 14.0, 8.0])
+query = np.array([[-1.0, 1.0, 2.0], [3.5, 5.0, 6.0]])
+print_matrix("interp", np.interp(query, xp, fp))
+
 # One-dimensional convolution
 signal = np.array([1., 2., 3., 4., 5.])
 kernel = np.array([1., 1., 1.])

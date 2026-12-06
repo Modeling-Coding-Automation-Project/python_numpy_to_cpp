@@ -3993,6 +3993,231 @@ inline auto cumsum_axis1(const A &a)
   return NumpyMathDetail::cumulative_sum<NumpyMathDetail::SumAxis::axis1>(a);
 }
 
+/* Sorted vector lookup for interpolation and insertion positions */
+
+namespace SortedVectorOperation {
+
+/**
+ * @brief Reads a value from a dense row vector.
+ * @tparam Vector Dense vector type.
+ * @param vector Input values.
+ * @param index Logical vector index.
+ * @return The element at the index, by value for boolean storage as well.
+ */
+template <typename Vector>
+inline auto element(const Vector &vector, std::size_t index, std::true_type) ->
+    typename Vector::Value_Complex_Type {
+  return vector.matrix.data[index][0];
+}
+
+/**
+ * @brief Reads a value from a dense column vector.
+ * @tparam Vector Dense vector type.
+ * @param vector Input values.
+ * @param index Logical vector index.
+ * @return The element at the index.
+ */
+template <typename Vector>
+inline auto element(const Vector &vector, std::size_t index, std::false_type) ->
+    typename Vector::Value_Complex_Type {
+  return vector.matrix.data[0][index];
+}
+
+/**
+ * @brief Reads a dense vector in its compile-time orientation.
+ * @param vector Dense row or column vector.
+ * @param index Zero-based index along the vector.
+ */
+template <typename Vector>
+inline auto element(const Vector &vector, std::size_t index) ->
+    typename Vector::Value_Complex_Type {
+  return element(vector, index,
+                 std::integral_constant<bool, Vector::ROWS == 1>{});
+}
+
+/**
+ * @brief Bisects a half-open search interval with a fixed length.
+ * @tparam Length Number of elements in the remaining interval.
+ * @note Only the start index and the selected half depend on input data.
+ * Instantiations for intervals of equal length share the same function.
+ */
+template <std::size_t Length> struct Interval {
+  /**
+   * @brief Searches the half containing the requested insertion position.
+   * @tparam Sorted Dense vector type.
+   * @tparam Order Comparison specialized for the query type and side.
+   * @param sorted Ascending search values.
+   * @param first Index of the first element in this interval.
+   * @param order Prepared comparison for this query.
+   * @return An insertion index in the closed range from first to first +
+   * Length.
+   */
+  template <typename Sorted, typename Order>
+  static std::size_t find(const Sorted &sorted, std::size_t first,
+                          const Order &order) {
+    constexpr std::size_t half = Length / 2;
+    const std::size_t mid = first + half;
+    const auto entry = element(sorted, mid);
+    if (order(entry)) {
+      return Interval<Length - half - 1>::find(sorted, mid + 1, order);
+    }
+    return Interval<half>::find(sorted, first, order);
+  }
+};
+
+/** @brief Terminates bisection at an empty interval. */
+template <> struct Interval<0> {
+  /**
+   * @brief Returns the insertion index without reading the input.
+   * @tparam Sorted Dense vector type.
+   * @tparam Order Comparison specialized for the query type and side.
+   * @param first Only insertion index in the empty interval.
+   * @return The index first.
+   */
+  template <typename Sorted, typename Order>
+  static std::size_t find(const Sorted &, std::size_t first, const Order &) {
+    return first;
+  }
+};
+
+} // namespace SortedVectorOperation
+
+/* One-dimensional linear interpolation */
+
+namespace InterpOperation {
+
+/** @brief Promotes a real sample to the interpolation precision. */
+inline double sample_value(double value) { return value; }
+
+/** @brief Promotes both components of a complex sample to double. */
+template <typename T>
+inline Complex<double> sample_value(const Complex<T> &value) {
+  return Complex<double>(value.real, value.imag);
+}
+
+/**
+ * @brief Interpolates one component between adjacent samples.
+ * @note When an infinite coordinate or value makes the first expression
+ * indeterminate, evaluate from the other endpoint, as NumPy does.
+ */
+inline double evaluate_slope(double x, double x0, double x1, double y0,
+                             double y1, double slope) {
+  const double result = y0 + slope * (x - x0);
+  if (!PythonNumpy::isnan(result)) {
+    return result;
+  }
+  const double from_right = y1 + slope * (x - x1);
+  return PythonNumpy::isnan(from_right) && y0 == y1 ? y0 : from_right;
+}
+
+/** @brief Interpolates a real sample using the slope of its interval. */
+inline double linear(double x, double x0, double x1, double y0, double y1) {
+  return evaluate_slope(x, x0, x1, y0, y1, (y1 - y0) / (x1 - x0));
+}
+
+/** @brief Interpolates the real and imaginary sample components independently.
+ */
+inline Complex<double> linear(double x, double x0, double x1,
+                              const Complex<double> &y0,
+                              const Complex<double> &y1) {
+  const double inverse_width = 1.0 / (x1 - x0);
+  return Complex<double>(evaluate_slope(x, x0, x1, y0.real, y1.real,
+                                        (y1.real - y0.real) * inverse_width),
+                         evaluate_slope(x, x0, x1, y0.imag, y1.imag,
+                                        (y1.imag - y0.imag) * inverse_width));
+}
+
+/**
+ * @brief Evaluates a fixed-length sample table without copying either vector.
+ * @tparam XP Dense row or column vector of increasing real coordinates.
+ * @tparam FP Dense row or column vector of corresponding real or complex
+ * values.
+ */
+template <typename XP, typename FP> struct Table {
+  static constexpr std::size_t SIZE = XP::ROWS * XP::COLS;
+  static_assert(Is_Dense_Matrix<XP>::value && Is_Dense_Matrix<FP>::value &&
+                    (XP::ROWS == 1 || XP::COLS == 1) &&
+                    (FP::ROWS == 1 || FP::COLS == 1),
+                "interp requires dense row or column vectors for xp and fp.");
+  static_assert(SIZE > 0 && SIZE == FP::ROWS * FP::COLS,
+                "interp requires nonempty xp and fp of equal length.");
+  static_assert(std::is_arithmetic<typename XP::Value_Complex_Type>::value,
+                "interp requires real sample coordinates.");
+
+  using Result =
+      typename std::conditional<FP::IS_COMPLEX, Complex<double>, double>::type;
+  const XP &xp;
+  const FP &fp;
+
+  /** @brief Returns the sole sample for every query, including NaN. */
+  Result evaluate(double, std::true_type) const {
+    return sample_value(fp.template get<0, 0>());
+  }
+
+  /** @brief Finds the enclosing interval or returns the nearest endpoint. */
+  Result evaluate(double x, std::false_type) const {
+    if (PythonNumpy::isnan(x)) {
+      return Result(x);
+    }
+    const std::size_t right = SortedVectorOperation::Interval<SIZE>::find(
+        xp, 0, [x](double coordinate) { return coordinate <= x; });
+    if (right == 0) {
+      return sample_value(fp.template get<0, 0>());
+    }
+    const std::size_t left = right - 1;
+    const Result y0 = sample_value(SortedVectorOperation::element(fp, left));
+    if (right == SIZE) {
+      return y0;
+    }
+    const double x0 = SortedVectorOperation::element(xp, left);
+    if (x == x0) {
+      return y0;
+    }
+    return linear(x, x0, SortedVectorOperation::element(xp, right), y0,
+                  sample_value(SortedVectorOperation::element(fp, right)));
+  }
+
+  /** @brief Selects the calculation from the fixed number of samples. */
+  Result operator()(double x) const {
+    return evaluate(x, std::integral_constant<bool, SIZE == 1>{});
+  }
+};
+
+} // namespace InterpOperation
+
+/**
+ * @brief Evaluates the one-dimensional piecewise-linear interpolant at x.
+ * @param x Real query coordinate.
+ * @param xp Nonempty dense vector of strictly increasing real coordinates.
+ * @param fp Dense vector of corresponding sample values, in either orientation.
+ * @return A double or Complex<double>. Queries outside the sample range
+ * return the corresponding endpoint value.
+ */
+template <typename XP, typename FP>
+inline auto interp(double x, const XP &xp, const FP &fp) ->
+    typename InterpOperation::Table<XP, FP>::Result {
+  return InterpOperation::Table<XP, FP>{xp, fp}(x);
+}
+
+/**
+ * @brief Interpolates every coordinate in a real dense, diagonal or sparse
+ * matrix.
+ * @param x Query coordinates. Structural zeros are evaluated at zero.
+ * @param xp Nonempty dense vector of strictly increasing real coordinates.
+ * @param fp Dense vector of corresponding real or complex sample values.
+ * @return A dense matrix with the shape of x and the scalar interp result type.
+ */
+template <typename C, typename T, std::size_t M, std::size_t N, typename S,
+          typename XP, typename FP>
+inline auto interp(const Matrix<C, T, M, N, S> &x, const XP &xp, const FP &fp)
+    -> Matrix<DefDense, typename InterpOperation::Table<XP, FP>::Result, M,
+              Matrix<C, T, M, N, S>::COLS> {
+  static_assert(std::is_arithmetic<T>::value,
+                "interp requires real query coordinates.");
+  using Table = InterpOperation::Table<XP, FP>;
+  return NumpyMathDetail::map_dense<typename Table::Result>(x, Table{xp, fp});
+}
+
 /* One-dimensional convolution */
 
 /**

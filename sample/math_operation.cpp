@@ -1,7 +1,7 @@
 /**
  * @file math_operation.cpp
- * @brief Demonstrates element-wise math, differences, cumulative sums and
- * one-dimensional convolution. The inputs match sample/math_operation.py.
+ * @brief Demonstrates element-wise math, differences, cumulative sums,
+ * linear interpolation and convolution. The inputs match the Python sample.
  */
 #include <iomanip>
 #include <iostream>
@@ -72,6 +72,12 @@ int main() {
   print_matrix("cumsum", cumsum(data));
   print_matrix("cumsum_axis0", cumsum_axis0(data));
   print_matrix("cumsum_axis1", cumsum_axis1(data));
+
+  /* Linear interpolation on unevenly spaced sample points */
+  const auto xp = make_DenseMatrix<1, 3>(0.0, 2.0, 5.0);
+  const auto fp = make_DenseMatrix<1, 3>(10.0, 14.0, 8.0);
+  const auto query = make_DenseMatrix<2, 3>(-1.0, 1.0, 2.0, 3.5, 5.0, 6.0);
+  print_matrix("interp", interp(query, xp, fp));
 
   /* One-dimensional convolution */
   const auto signal = make_DenseMatrix<1, 5>(1.0, 2.0, 3.0, 4.0, 5.0);

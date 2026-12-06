@@ -2095,7 +2095,7 @@ struct QueryOrder {
    * @param entry Value at the midpoint.
    * @return The comparison selected by Side.
    */
-  bool advance(T entry) const { return Side::compare(entry, value); }
+  bool operator()(T entry) const { return Side::compare(entry, value); }
 };
 
 /**
@@ -2116,7 +2116,7 @@ template <typename Side, typename T> struct QueryOrder<Side, T, true> {
    * @param entry Value at the midpoint.
    * @return True when the insertion position follows this entry.
    */
-  bool advance(T entry) const {
+  bool operator()(T entry) const {
     const bool entry_is_nan = PythonNumpy::isnan(entry);
     if (entry_is_nan || value_is_nan) {
       return Side::compare(entry_is_nan, value_is_nan);
@@ -2127,78 +2127,6 @@ template <typename Side, typename T> struct QueryOrder<Side, T, true> {
 private:
   T value;
   bool value_is_nan;
-};
-
-/**
- * @brief Reads a midpoint from a dense row vector.
- * @tparam Sorted Dense vector type.
- * @param sorted Ascending search values.
- * @param index Logical vector index.
- * @return The element at the index, by value for boolean storage as well.
- */
-template <typename Sorted>
-inline auto element(const Sorted &sorted, std::size_t index, std::true_type) ->
-    typename Sorted::Value_Complex_Type {
-  return sorted.matrix.data[index][0];
-}
-
-/**
- * @brief Reads a midpoint from a dense column vector.
- * @tparam Sorted Dense vector type.
- * @param sorted Ascending search values.
- * @param index Logical vector index.
- * @return The element at the index.
- */
-template <typename Sorted>
-inline auto element(const Sorted &sorted, std::size_t index, std::false_type) ->
-    typename Sorted::Value_Complex_Type {
-  return sorted.matrix.data[0][index];
-}
-
-/**
- * @brief Bisects a half-open search interval with a fixed length.
- * @tparam Length Number of elements in the remaining interval.
- * @note Only the start index and the selected half depend on input data.
- * Instantiations for intervals of equal length share the same function.
- */
-template <std::size_t Length> struct Interval {
-  /**
-   * @brief Searches the half containing the requested insertion position.
-   * @tparam Sorted Dense vector type.
-   * @tparam Order Comparison specialized for the query type and side.
-   * @param sorted Ascending search values.
-   * @param first Index of the first element in this interval.
-   * @param order Prepared comparison for this query.
-   * @return An insertion index in the closed range from first to first +
-   * Length.
-   */
-  template <typename Sorted, typename Order>
-  static std::size_t find(const Sorted &sorted, std::size_t first,
-                          const Order &order) {
-    constexpr std::size_t half = Length / 2;
-    const std::size_t mid = first + half;
-    const auto entry =
-        element(sorted, mid, std::integral_constant<bool, Sorted::ROWS == 1>{});
-    if (order.advance(entry)) {
-      return Interval<Length - half - 1>::find(sorted, mid + 1, order);
-    }
-    return Interval<half>::find(sorted, first, order);
-  }
-};
-
-/** @brief Terminates bisection at an empty interval. */
-template <> struct Interval<0> {
-  /**
-   * @brief Returns the insertion index without reading the input.
-   * @tparam Sorted Dense vector type.
-   * @tparam Order Comparison specialized for the query type and side.
-   * @param first Only insertion index in the empty interval.
-   * @return The index first.
-   */
-  template <typename Sorted, typename Order>
-  static std::size_t find(const Sorted &, std::size_t first, const Order &) {
-    return first;
-  }
 };
 
 /**
@@ -2217,7 +2145,8 @@ inline std::size_t search(const Matrix<DefDense, T, M, N> &sorted,
   static_assert(M == 1 || N == 1, "searchsorted requires a sorted vector.");
   static_assert(std::is_arithmetic<T>::value,
                 "searchsorted requires real or integer values.");
-  return Interval<M * N>::find(sorted, 0, QueryOrder<Side, T>{value});
+  return SortedVectorOperation::Interval<M * N>::find(
+      sorted, 0, QueryOrder<Side, T>{value});
 }
 
 /**
