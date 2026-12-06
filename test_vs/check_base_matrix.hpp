@@ -1,6 +1,7 @@
 ﻿#ifndef CHECK_BASE_MATRIX_HPP_
 #define CHECK_BASE_MATRIX_HPP_
 
+#include <cstring>
 #include <type_traits>
 #include <iostream>
 #include <tuple>
@@ -20,6 +21,8 @@ public:
     void check_matrix_vector_creation(void);
     void check_matrix_swap(void);
     void check_matrix_multiply(void);
+    void check_dense_product_order(void);
+    void check_dense_diag_integral_arithmetic(void);
     void check_lu_decomposition(void);
     void check_gmres_k_and_inverse(void);
     void check_matrix_transpose_multiply(void);
@@ -48,6 +51,8 @@ void CheckBaseMatrix<T>::calc(void) {
     check_matrix_swap();
 
     check_matrix_multiply();
+
+    check_dense_product_order();
 
     check_lu_decomposition();
 
@@ -301,6 +306,136 @@ void CheckBaseMatrix<T>::check_matrix_multiply(void) {
         "check Matrix multiply Matrix.");
 
 
+    tester.throw_error_if_test_failed();
+}
+
+template <typename T>
+void CheckBaseMatrix<T>::check_dense_product_order(void) {
+    using namespace Base::Matrix;
+    MCAPTester<T> tester;
+
+    // The cancellation straddles the pack boundary in a rectangular product.
+    Matrix<T, 9, 10> left;
+    Matrix<T, 10, 1> right;
+    Matrix<T, 9, 1> expected;
+    for (std::size_t i = 0; i < 9; ++i) {
+        left(i, 0) = T(1e20);
+        left(i, 4) = T(1);
+        left(i, 5) = -left(i, 0);
+        left(i, 9) = static_cast<T>(i + 1);
+        expected(i, 0) = left(i, 9);
+    }
+    for (std::size_t k = 0; k < 10; ++k) {
+        right(k, 0) = T(1);
+    }
+    const auto product = left * right;
+    tester.expect_near(product.data, expected.data, T(0),
+        "check dense product reduction order and rectangular pack tails.");
+
+    // With one factor there are no further terms to accumulate.
+    Matrix<T, 1, 1> negative_zero{{-T(0)}};
+    Matrix<T, 1, 2> factors{{T(1), T(2)}};
+    const auto zeros = negative_zero * factors;
+#ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
+    const T expected_zero = T(0); // The loop adds the first term to +0.
+#else
+    const T expected_zero = -T(0); // The template paths start at the first term.
+#endif
+    for (std::size_t j = 0; j < 2; ++j) {
+        tester.expect_near(T(std::memcmp(&zeros(0, j), &expected_zero, sizeof(T)) == 0),
+            T(1), T(0), "check dense product preserves the sign of zero.");
+    }
+    tester.throw_error_if_test_failed();
+}
+
+template <typename T>
+void CheckBaseMatrix<T>::check_dense_diag_integral_arithmetic(void) {
+    using namespace Base::Matrix;
+    MCAPTester<int> tester;
+    const Matrix<T, 2, 2> a{{T(0), T(2)}, {T(0), T(3)}};
+    const Matrix<T, 2, 2> b{{T(1), T(0)}, {T(-2), T(4)}};
+    const DiagMatrix<T, 2> d{T(2), T(-3)};
+    const DiagMatrix<T, 2> e{T(0), T(1)};
+
+    const auto sum = a + b;
+    const auto diff = a - b;
+    const auto product = a * b;
+    const auto diag_sum = d + e;
+    const auto diag_diff = d - e;
+    const auto diag_product = d * e;
+    const auto left_sum = d + a;
+    const auto right_sum = a + d;
+    const auto left_diff = d - a;
+    const auto right_diff = a - d;
+    const auto left_product = d * a;
+    const auto right_product = a * d;
+
+    const auto check = [&](int actual, int expected, const char* message) {
+        tester.expect_near(actual, static_cast<int>(static_cast<T>(expected)), 0, message);
+    };
+    for (std::size_t i = 0; i < 2; ++i) {
+        const int di = d.data[i];
+        const int ei = e.data[i];
+        check(diag_sum.data[i], di + ei, "check diag + diag.");
+        check(diag_diff.data[i], di - ei, "check diag - diag.");
+        check(diag_product.data[i], di * ei, "check diag * diag.");
+        for (std::size_t j = 0; j < 2; ++j) {
+            const int x = a.data[j][i];
+            const int y = b.data[j][i];
+            const int on_diag = i == j ? di : 0;
+            check(sum.data[j][i], x + y, "check dense + dense.");
+            check(diff.data[j][i], x - y, "check dense - dense.");
+            const int dot = a.data[0][i] * b.data[j][0] + a.data[1][i] * b.data[j][1];
+            check(product.data[j][i], dot, "check dense * dense.");
+            check(left_sum.data[j][i], x + on_diag, "check diag + dense.");
+            check(right_sum.data[j][i], x + on_diag, "check dense + diag.");
+            // Negation is stored as T before adding the diagonal.
+            check(left_diff.data[j][i], static_cast<int>(static_cast<T>(-x)) + on_diag,
+                "check diag - dense.");
+            check(right_diff.data[j][i], x - on_diag, "check dense - diag.");
+            check(left_product.data[j][i], di * x, "check diag * dense.");
+            check(right_product.data[j][i], x * d.data[j], "check dense * diag.");
+        }
+    }
+    tester.throw_error_if_test_failed();
+}
+
+// User-defined arithmetic can observe both operand order and element visits.
+inline void check_dense_diag_custom_scalar() {
+    using namespace Base::Matrix;
+    struct Number {
+        Number(int n = 0, int* log = nullptr) : value(n), visits(log) {}
+        Number operator+(const Number& rhs) const {
+            if (visits) {
+                *visits = 10 * *visits + value;
+            }
+            return Number(2 * value + rhs.value);
+        }
+        Number& operator+=(const Number& rhs) { return *this = *this + rhs; }
+        Number operator*(const Number& rhs) const { return Number(10 * value + rhs.value); }
+        int value;
+        int* visits;
+    };
+
+    int visits = 0;
+    Matrix<Number, 2, 2> a{{Number(1, &visits), Number(2, &visits)},
+                           {Number(3, &visits), Number(4, &visits)}};
+    const DiagMatrix<Number, 2> d{7, 8};
+    const auto sum = a + a;
+    const auto product = a * a;
+    const auto left_product = d * a;
+    const auto right_product = a * d;
+    MCAPTester<int> tester;
+#ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
+    tester.expect_near(visits, 1234, 0, "check custom scalar loop visit order.");
+    tester.expect_near(product(0, 0).value, 45, 0, "check custom scalar loop accumulation.");
+#else
+    tester.expect_near(visits, 4321, 0, "check custom scalar recursive visit order.");
+    tester.expect_near(product(0, 0).value, 57, 0, "check custom scalar recursive accumulation.");
+#endif
+    tester.expect_near(sum(0, 1).value, 6, 0, "check custom scalar sum.");
+    tester.expect_near(left_product(0, 1).value, 72, 0, "check diag is the left factor.");
+    tester.expect_near(right_product(0, 1).value, 28, 0, "check diag is the right factor.");
     tester.throw_error_if_test_failed();
 }
 
@@ -1976,6 +2111,20 @@ void CheckBaseMatrix<T>::check_complex(void) {
     Complex<T> a_comp(1, 2);
     Complex<T> b_comp(3, 4);
     a_comp *= b_comp;
+
+    const DiagMatrix<Complex<T>, 2> phases{Complex<T>(2, 1), Complex<T>(1, -1)};
+    Matrix<Complex<T>, 2, 2> values;
+    values(0, 0) = Complex<T>(3, -1);
+    values(0, 1) = Complex<T>(1, 2);
+    const auto row_scaled = phases * values;
+    const auto col_scaled = values * phases;
+    const auto difference = phases - values;
+    tester.expect_near(row_scaled(0, 1).real, T(0), T(0), "check complex row scaling real part.");
+    tester.expect_near(row_scaled(0, 1).imag, T(5), T(0), "check complex row scaling imaginary part.");
+    tester.expect_near(col_scaled(0, 1).real, T(3), T(0), "check complex column scaling real part.");
+    tester.expect_near(col_scaled(0, 1).imag, T(1), T(0), "check complex column scaling imaginary part.");
+    tester.expect_near(difference(0, 0).real, T(-1), T(0), "check complex diagonal difference real part.");
+    tester.expect_near(difference(0, 0).imag, T(2), T(0), "check complex diagonal difference imaginary part.");
 
     /* 複素数 GMRES K */
     Matrix<Complex<T>, 3, 3> H_comp({ {1, 2, 9}, {8, 5, 4}, {6, 3, 7} });

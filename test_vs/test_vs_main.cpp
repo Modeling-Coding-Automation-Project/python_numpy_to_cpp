@@ -11,6 +11,10 @@ int main() {
     CheckBaseMatrix<float> check_base_matrix_float;
     check_base_matrix_float.calc();
 
+    CheckBaseMatrix<int>().check_dense_diag_integral_arithmetic();
+    CheckBaseMatrix<bool>().check_dense_diag_integral_arithmetic();
+    check_dense_diag_custom_scalar();
+
     CheckPythonNumpy<double> check_python_numpy_double;
     check_python_numpy_double.calc();
 

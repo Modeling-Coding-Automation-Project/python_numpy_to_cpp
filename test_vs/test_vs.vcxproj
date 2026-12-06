@@ -143,6 +143,7 @@
     <ClInclude Include="..\base_matrix\base_matrix_diagonal.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_eigen_solver.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_inverse.hpp" />
+    <ClInclude Include="..\base_matrix\base_matrix_index_range.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_lu_decomposition.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_macros.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_math.hpp" />

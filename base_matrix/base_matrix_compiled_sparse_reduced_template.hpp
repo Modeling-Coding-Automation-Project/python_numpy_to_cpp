@@ -29,35 +29,21 @@ but in this project, we use the mathematical custom.
 
 #include "base_matrix_compiled_sparse.hpp"
 #include "base_matrix_diagonal.hpp"
+#include "base_matrix_index_range.hpp"
 #include "base_matrix_matrix.hpp"
 #include "base_matrix_templates.hpp"
 #include "base_matrix_vector.hpp"
 
 #include <type_traits>
-#include <utility>
 
 namespace Base {
 namespace Matrix {
 
 namespace RowUnroll {
 
+using IndexRange::Accumulate;
 using TemplatesOperation::SparseDetail::IndexPack;
 using TemplatesOperation::SparseDetail::MakeIndexPack;
-
-// Preserve the original += contract for ordinary scalars. Only bool requires
-// a promoted sum followed by conversion to avoid MSVC's C4804 warning.
-template <bool IsBool> struct Accumulate {
-  template <typename T, typename Product>
-  static void run(T &sum, Product &&product) {
-    sum += std::forward<Product>(product);
-  }
-};
-template <> struct Accumulate<true> {
-  template <typename T, typename Product>
-  static void run(T &sum, Product &&product) {
-    sum = static_cast<T>(sum + std::forward<Product>(product));
-  }
-};
 
 template <typename Columns, typename Positions> struct RowKernel;
 

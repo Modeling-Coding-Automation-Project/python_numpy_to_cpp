@@ -763,25 +763,47 @@ struct IndexedRepeatColumnAvailable<0, N, Index, ColumnAvailable, Columns...> {
   using type = TemplatesOperation::SparseAvailableColumns<Columns...>;
 };
 
+namespace SparseDetail {
+
+/** @brief Expands one row of a diagonal mask from its column indices. */
+template <std::size_t Row, typename Columns> struct DiagonalRow;
+
+template <std::size_t Row, std::size_t... Columns>
+struct DiagonalRow<Row, IndexPack<Columns...>> {
+  using type = ColumnAvailable<(Row == Columns)...>;
+};
+
+/** @brief Builds all mask rows using the same index pack for both axes. */
+template <typename Indices> struct DiagonalRows;
+
+template <std::size_t... Rows> struct DiagonalRows<IndexPack<Rows...>> {
+  using Indices = IndexPack<Rows...>;
+  using type =
+      SparseAvailableColumns<typename DiagonalRow<Rows, Indices>::type...>;
+};
+
+} // namespace SparseDetail
 } // namespace TemplatesOperation
 
 /**
  * @brief Alias template to create a diagonal availability mask for a square
  * matrix of size MxM.
  *
- * This alias uses the TemplatesOperation::IndexedRepeatColumnAvailable to
- * generate a type representing the availability of rows in a diagonal
- * matrix, where only the diagonal elements are available (true).
+ * Each row has one true flag at its diagonal position. Both generation
+ * strategies produce the same SparseAvailableColumns type.
  *
  * @tparam M The size of the square matrix (number of columns and rows).
- *
- * The resulting type is a SparseAvailableColumns type with M rows, where
- * each column has only one true value at its diagonal position.
  */
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <std::size_t M>
 using DiagAvailable = typename TemplatesOperation::IndexedRepeatColumnAvailable<
     M, M, (M - 1),
     TemplatesOperation::GenerateIndexedTrueColumnAvailable<M, (M - 1)>>::type;
+#else
+template <std::size_t M>
+using DiagAvailable = typename TemplatesOperation::SparseDetail::DiagonalRows<
+    typename TemplatesOperation::SparseDetail::MakeIndexPack<M>::type>::type;
+#endif
 
 /* Create Sparse Available from Indices and Pointers */
 
