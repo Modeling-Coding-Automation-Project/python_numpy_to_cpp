@@ -22,6 +22,7 @@
 
 #include "base_matrix_macros.hpp"
 
+#include "base_matrix_index_range.hpp"
 #include "base_matrix_matrix.hpp"
 #include "base_matrix_reciprocal.hpp"
 #include "base_matrix_vector.hpp"
@@ -51,6 +52,12 @@ namespace Matrix {
  * @note Only the diagonal elements are stored and manipulated.
  */
 template <typename T, std::size_t M> class DiagMatrix {
+#ifdef BASE_MATRIX_USE_STD_VECTOR_
+  using Storage = std::vector<T>;
+#else
+  using Storage = std::array<T, M>;
+#endif
+
 public:
   /* Constant */
   static constexpr std::size_t ROWS = M;
@@ -217,32 +224,15 @@ public:
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
   }
 
-  /**
-   * @brief Creates and returns a diagonal matrix filled with zeros.
-   *
-   * This static method constructs a diagonal matrix of size M x M,
-   * where all diagonal elements are set to zero, and all off-diagonal
-   * elements are also zero.
-   *
-   * @tparam T The type of the matrix elements.
-   * @tparam M The size (number of columns and rows) of the square matrix.
-   * @return DiagMatrix<T, M> A diagonal matrix of type T and size M filled with
-   * zeros.
-   */
-  T &operator[](std::size_t index) { return this->data[index]; }
+  /** @brief Returns a writable reference to the indexed diagonal entry. */
+  typename Storage::reference operator[](std::size_t index) {
+    return this->data[index];
+  }
 
-  /**
-   * @brief Accesses the diagonal element at the specified index.
-   *
-   * This method provides read-only access to the diagonal element at the
-   * specified index. If the index is out of bounds, it returns the last
-   * element in the diagonal.
-   *
-   * @param index The index of the diagonal element to access.
-   * @return const T& A constant reference to the diagonal element at the
-   * specified index.
-   */
-  const T &operator[](std::size_t index) const { return this->data[index]; }
+  /** @brief Returns the indexed diagonal entry, by value for vector<bool>. */
+  typename Storage::const_reference operator[](std::size_t index) const {
+    return this->data[index];
+  }
 
   /**
    * @brief Accesses the diagonal element at the specified index.
@@ -312,12 +302,8 @@ public:
     return result;
   }
 
-/* Variable */
-#ifdef BASE_MATRIX_USE_STD_VECTOR_
-  std::vector<T> data;
-#else  // BASE_MATRIX_USE_STD_VECTOR_
-  std::array<T, M> data;
-#endif // BASE_MATRIX_USE_STD_VECTOR_
+  /* Variable */
+  Storage data;
 };
 
 /**
@@ -337,6 +323,47 @@ inline Matrix<T, M, 1> output_diagonal_vector(const DiagMatrix<T, M> &matrix) {
 
   return Matrix<T, M, 1>(matrix.data);
 }
+
+namespace DiagonalOperation {
+
+/** @brief Preserves the operand categories of each diagonal product. */
+template <typename Left, typename Right>
+inline auto multiply(Left &&left, Right &&right)
+    -> decltype(std::forward<Left>(left) * std::forward<Right>(right)) {
+  return std::forward<Left>(left) * std::forward<Right>(right);
+}
+
+/** @brief Multiplication of two stored bits is their conjunction. */
+inline bool multiply(bool left, bool right) { return left && right; }
+
+#ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
+/** @brief Adds a diagonal entry with the same conversion as its accumulator. */
+template <typename T> inline void add_assign(T &left, const T &right) {
+  IndexRange::Accumulate<std::is_same<T, bool>::value>::run(left, right);
+}
+
+/** @brief Updates an element using its compound subtraction operator. */
+template <typename T> inline void subtract_assign(T &left, const T &right) {
+  left -= right;
+}
+
+/** @brief A bit difference is nonzero exactly when the bits differ. */
+inline void subtract_assign(bool &left, bool right) { left = left != right; }
+
+#ifdef BASE_MATRIX_USE_STD_VECTOR_
+/** @brief Updates a packed bit after the equivalent integer addition. */
+inline void add_assign(std::vector<bool>::reference left, bool right) {
+  left = static_cast<bool>(left) || right;
+}
+
+/** @brief A bit difference is nonzero exactly when the bits differ. */
+inline void subtract_assign(std::vector<bool>::reference left, bool right) {
+  left = static_cast<bool>(left) != right;
+}
+#endif
+#endif
+
+} // namespace DiagonalOperation
 
 /* Matrix Addition */
 namespace DiagMatrixAddDiagMatrix {
@@ -390,9 +417,21 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
  * @param result The resulting diagonal matrix after addition.
  */
 template <typename T, std::size_t M>
-inline void compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
-                    DiagMatrix<T, M> &result) {
+inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
+compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
+        DiagMatrix<T, M> &result) {
   Core<T, M, M - 1>::compute(A, B, result);
+}
+
+/** @brief Computes diagonal entries in descending order using bounded packs. */
+template <typename T, std::size_t M>
+inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
+        DiagMatrix<T, M> &result) {
+  IndexRange::apply<M>([&](std::size_t offset) {
+    const std::size_t i = M - 1 - offset;
+    result[i] = static_cast<T>(A[i] + B[i]);
+  });
 }
 
 } // namespace DiagMatrixAddDiagMatrix
@@ -482,8 +521,18 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
  * @param result The resulting dense matrix after addition.
  */
 template <typename T, std::size_t M>
-inline void compute(const DiagMatrix<T, M> &A, Matrix<T, M, M> &result) {
+inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
+compute(const DiagMatrix<T, M> &A, Matrix<T, M, M> &result) {
   Core<T, M, M - 1>::compute(A, result);
+}
+
+/** @brief Updates the dense diagonal with a bounded index pack. */
+template <typename T, std::size_t M>
+inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+compute(const DiagMatrix<T, M> &A, Matrix<T, M, M> &result) {
+  IndexRange::apply<M>([&](std::size_t i) {
+    result.data[i][i] = static_cast<T>(result.data[i][i]) + A[i];
+  });
 }
 
 } // namespace DiagMatrixAddMatrix
@@ -507,7 +556,7 @@ inline Matrix<T, M, M> operator+(const DiagMatrix<T, M> &A,
 #ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
   for (std::size_t i = 0; i < M; ++i) {
-    result(i, i) += A[i];
+    DiagonalOperation::add_assign(result(i, i), A[i]);
   }
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
@@ -538,7 +587,7 @@ inline Matrix<T, M, M> operator+(const Matrix<T, M, M> &A,
 #ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
   for (std::size_t i = 0; i < M; ++i) {
-    result(i, i) += B[i];
+    DiagonalOperation::add_assign(result(i, i), B[i]);
   }
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
@@ -684,9 +733,21 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
  * @param result The resulting diagonal matrix after subtraction.
  */
 template <typename T, std::size_t M>
-inline void compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
-                    DiagMatrix<T, M> &result) {
+inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
+compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
+        DiagMatrix<T, M> &result) {
   Core<T, M, M - 1>::compute(A, B, result);
+}
+
+/** @brief Computes diagonal entries in descending order using bounded packs. */
+template <typename T, std::size_t M>
+inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
+        DiagMatrix<T, M> &result) {
+  IndexRange::apply<M>([&](std::size_t offset) {
+    const std::size_t i = M - 1 - offset;
+    result[i] = static_cast<T>(A[i] - B[i]);
+  });
 }
 
 } // namespace DiagMatrixSubDiagMatrix
@@ -780,14 +841,41 @@ inline void compute(const Matrix<T, M, M> &A, Matrix<T, M, M> &result) {
   Core<T, M, M - 1>::compute(A, result);
 }
 
+/** @brief Boolean conversion of the negated integer preserves the input bit. */
+template <std::size_t M, typename Mode>
+inline Matrix<bool, M, M> negate(const Matrix<bool, M, M> &B, Mode) {
+  return B;
+}
+
+/** @brief Negates all dense entries before updating the diagonal. */
+template <typename T, std::size_t M>
+inline typename std::enable_if<!std::is_same<T, bool>::value,
+                               Matrix<T, M, M>>::type
+negate(const Matrix<T, M, M> &B, std::true_type) {
+  Matrix<T, M, M> result;
+  IndexRange::apply<M>([&](std::size_t j) {
+    IndexRange::apply<M>(
+        [&](std::size_t i) { result.data[j][i] = -B.data[j][i]; });
+  });
+  return result;
+}
+
+/** @brief Uses the original unary operation for conventional or custom types.
+ */
+template <typename T, std::size_t M>
+inline typename std::enable_if<!std::is_same<T, bool>::value,
+                               Matrix<T, M, M>>::type
+negate(const Matrix<T, M, M> &B, std::false_type) {
+  return -B;
+}
+
 } // namespace DiagMatrixSubMatrix
 
 /**
- * @brief Subtracts a diagonal matrix from a dense matrix element-wise.
+ * @brief Subtracts a dense matrix from a diagonal matrix.
  *
  * This function computes the difference between a diagonal matrix A and a
- * dense matrix B, returning a new dense matrix that contains the element-wise
- * differences of the corresponding diagonal elements.
+ * dense matrix B. It first negates B and then adds A to the diagonal.
  *
  * @param A The diagonal matrix.
  * @param B The dense matrix.
@@ -796,16 +884,17 @@ inline void compute(const Matrix<T, M, M> &A, Matrix<T, M, M> &result) {
 template <typename T, std::size_t M>
 inline Matrix<T, M, M> operator-(const DiagMatrix<T, M> &A,
                                  const Matrix<T, M, M> &B) {
-  Matrix<T, M, M> result = -B;
-
 #ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
+  Matrix<T, M, M> result = DiagMatrixSubMatrix::negate(B, std::false_type{});
 
   for (std::size_t i = 0; i < M; ++i) {
-    result(i, i) += A[i];
+    DiagonalOperation::add_assign(result(i, i), A[i]);
   }
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
+  Matrix<T, M, M> result =
+      DiagMatrixSubMatrix::negate(B, IndexRange::UsePack<T>{});
   DiagMatrixAddMatrix::compute<T, M>(A, result);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
@@ -865,8 +954,18 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
  * @param result The resulting dense matrix after subtraction.
  */
 template <typename T, std::size_t M>
-inline void compute(const DiagMatrix<T, M> &A, Matrix<T, M, M> &result) {
+inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
+compute(const DiagMatrix<T, M> &A, Matrix<T, M, M> &result) {
   Core<T, M, M - 1>::compute(A, result);
+}
+
+/** @brief Updates the dense diagonal with a bounded index pack. */
+template <typename T, std::size_t M>
+inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+compute(const DiagMatrix<T, M> &A, Matrix<T, M, M> &result) {
+  IndexRange::apply<M>([&](std::size_t i) {
+    result.data[i][i] = static_cast<T>(result.data[i][i]) - A[i];
+  });
 }
 
 } // namespace MatrixSubDiagMatrix
@@ -890,7 +989,7 @@ inline Matrix<T, M, M> operator-(const Matrix<T, M, M> &A,
 #ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
   for (std::size_t i = 0; i < M; ++i) {
-    result(i, i) -= B[i];
+    DiagonalOperation::subtract_assign(result(i, i), B[i]);
   }
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
@@ -1133,7 +1232,7 @@ template <typename T, std::size_t M, std::size_t M_idx> struct Core {
    */
   static void compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
                       DiagMatrix<T, M> &result) {
-    result[M_idx] = A[M_idx] * B[M_idx];
+    result[M_idx] = DiagonalOperation::multiply(A[M_idx], B[M_idx]);
     Core<T, M, M_idx - 1>::compute(A, B, result);
   }
 };
@@ -1153,7 +1252,7 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
    */
   static void compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
                       DiagMatrix<T, M> &result) {
-    result[0] = A[0] * B[0];
+    result[0] = DiagonalOperation::multiply(A[0], B[0]);
   }
 };
 
@@ -1168,9 +1267,21 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
  * @param result The resulting diagonal matrix after multiplication.
  */
 template <typename T, std::size_t M>
-inline void compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
-                    DiagMatrix<T, M> &result) {
+inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
+compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
+        DiagMatrix<T, M> &result) {
   Core<T, M, M - 1>::compute(A, B, result);
+}
+
+/** @brief Computes diagonal entries in descending order using bounded packs. */
+template <typename T, std::size_t M>
+inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
+        DiagMatrix<T, M> &result) {
+  IndexRange::apply<M>([&](std::size_t offset) {
+    const std::size_t i = M - 1 - offset;
+    result[i] = static_cast<T>(DiagonalOperation::multiply(A[i], B[i]));
+  });
 }
 
 } // namespace DiagMatrixMultiplyDiagMatrix
@@ -1194,7 +1305,7 @@ inline DiagMatrix<T, M> operator*(const DiagMatrix<T, M> &A,
 #ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
   for (std::size_t j = 0; j < M; ++j) {
-    result[j] = A[j] * B[j];
+    result[j] = DiagonalOperation::multiply(A[j], B[j]);
   }
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
@@ -1227,7 +1338,8 @@ struct Core {
   static void compute(const DiagMatrix<T, M> &A, const Matrix<T, M, N> &B,
                       Matrix<T, M, N> &result) {
 
-    result.template set<J, K>(A[J] * B.template get<J, K>());
+    result.template set<J, K>(
+        DiagonalOperation::multiply(A[J], B.template get<J, K>()));
     Core<T, M, N, J, K - 1>::compute(A, B, result);
   }
 };
@@ -1250,7 +1362,8 @@ struct Core<T, M, N, J, 0> {
   static void compute(const DiagMatrix<T, M> &A, const Matrix<T, M, N> &B,
                       Matrix<T, M, N> &result) {
 
-    result.template set<J, 0>(A[J] * B.template get<J, 0>());
+    result.template set<J, 0>(
+        DiagonalOperation::multiply(A[J], B.template get<J, 0>()));
   }
 };
 
@@ -1306,9 +1419,24 @@ template <typename T, std::size_t M, std::size_t N> struct Row<T, M, N, 0> {
  * @param result The resulting dense matrix after multiplication.
  */
 template <typename T, std::size_t M, std::size_t N>
-inline void compute(const DiagMatrix<T, M> &A, const Matrix<T, M, N> &B,
-                    Matrix<T, M, N> &result) {
+inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
+compute(const DiagMatrix<T, M> &A, const Matrix<T, M, N> &B,
+        Matrix<T, M, N> &result) {
   Row<T, M, N, M - 1>::compute(A, B, result);
+}
+
+/** @brief Scales each row by its left diagonal entry, working one column at a
+ * time. */
+template <typename T, std::size_t M, std::size_t N>
+inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+compute(const DiagMatrix<T, M> &A, const Matrix<T, M, N> &B,
+        Matrix<T, M, N> &result) {
+  IndexRange::apply<N>([&](std::size_t j) {
+    IndexRange::apply<M>([&](std::size_t i) {
+      result.data[j][i] =
+          static_cast<T>(DiagonalOperation::multiply(A[i], B.data[j][i]));
+    });
+  });
 }
 
 } // namespace DiagMatrixMultiplyMatrix
@@ -1333,7 +1461,7 @@ inline Matrix<T, M, N> operator*(const DiagMatrix<T, M> &A,
 
   for (std::size_t j = 0; j < M; ++j) {
     for (std::size_t k = 0; k < N; ++k) {
-      result(j, k) = A[j] * B(j, k);
+      result(j, k) = DiagonalOperation::multiply(A[j], B(j, k));
     }
   }
 
@@ -1366,7 +1494,8 @@ struct Core {
   static void compute(const Matrix<T, L, M> &A, const DiagMatrix<T, M> &B,
                       Matrix<T, L, M> &result) {
 
-    result.template set<I, J>(A.template get<I, J>() * B[J]);
+    result.template set<I, J>(
+        DiagonalOperation::multiply(A.template get<I, J>(), B[J]));
     Core<T, L, M, I, J - 1>::compute(A, B, result);
   }
 };
@@ -1389,7 +1518,8 @@ struct Core<T, L, M, I, 0> {
   static void compute(const Matrix<T, L, M> &A, const DiagMatrix<T, M> &B,
                       Matrix<T, L, M> &result) {
 
-    result.template set<I, 0>(A.template get<I, 0>() * B[0]);
+    result.template set<I, 0>(
+        DiagonalOperation::multiply(A.template get<I, 0>(), B[0]));
   }
 };
 
@@ -1445,9 +1575,24 @@ template <typename T, std::size_t L, std::size_t M> struct Row<T, L, M, 0> {
  * @param result The resulting dense matrix after multiplication.
  */
 template <typename T, std::size_t L, std::size_t M>
-inline void compute(const Matrix<T, L, M> &A, const DiagMatrix<T, M> &B,
-                    Matrix<T, L, M> &result) {
+inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
+compute(const Matrix<T, L, M> &A, const DiagMatrix<T, M> &B,
+        Matrix<T, L, M> &result) {
   Row<T, L, M, L - 1>::compute(A, B, result);
+}
+
+/** @brief Scales each column by its right diagonal entry using bounded row
+ * packs. */
+template <typename T, std::size_t L, std::size_t M>
+inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+compute(const Matrix<T, L, M> &A, const DiagMatrix<T, M> &B,
+        Matrix<T, L, M> &result) {
+  IndexRange::apply<M>([&](std::size_t j) {
+    IndexRange::apply<L>([&](std::size_t i) {
+      result.data[j][i] =
+          static_cast<T>(DiagonalOperation::multiply(A.data[j][i], B[j]));
+    });
+  });
 }
 
 } // namespace MatrixMultiplyDiagMatrix
@@ -1472,7 +1617,7 @@ inline Matrix<T, L, M> operator*(const Matrix<T, L, M> &A,
 
   for (std::size_t j = 0; j < L; ++j) {
     for (std::size_t k = 0; k < M; ++k) {
-      result(j, k) = A(j, k) * B[k];
+      result(j, k) = DiagonalOperation::multiply(A(j, k), B[k]);
     }
   }
 

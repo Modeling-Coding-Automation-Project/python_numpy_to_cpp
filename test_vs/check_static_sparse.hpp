@@ -46,6 +46,13 @@ namespace StaticSparseTests {
 
 using namespace Base::Matrix;
 
+using LegacyDiagonal9 = typename TemplatesOperation::IndexedRepeatColumnAvailable<
+    9, 9, 8, TemplatesOperation::GenerateIndexedTrueColumnAvailable<9, 8>>::type;
+static_assert(std::is_same<DiagAvailable<9>, LegacyDiagonal9>::value,
+              "Diagonal masks must retain their exact legacy type");
+static_assert(std::is_same<DiagAvailable<0>, SparseAvailable<>>::value,
+              "The empty diagonal mask must retain its legacy type");
+
 template <typename A, typename B>
 using LegacyProduct =
     typename TemplatesOperation::SparseAvailableMatrixMultiplyColumnLoop<

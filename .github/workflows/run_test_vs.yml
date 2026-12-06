@@ -48,3 +48,12 @@ jobs:
         ./test_vs/app
 
         '
+    - name: Compile 500 x 500 Dense and Diag operations
+      if: matrix.define == '' && matrix.cxxflags == ''
+      run: >-
+        g++ -std=c++11 -O2 -Wall -Wextra -Werror
+        -I ./python_numpy -I ./base_matrix
+        -I ./external_libraries/python_math_to_cpp/base_math
+        -I ./external_libraries/python_math_to_cpp/python_math
+        -I ./external_libraries/base_utility_cpp/base_utility
+        -c ./test_vs/compile_dense_diag_500.cpp -o ./test_vs/compile_dense_diag_500.o

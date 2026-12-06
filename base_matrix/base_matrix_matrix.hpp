@@ -24,6 +24,7 @@
 #include "base_matrix_macros.hpp"
 
 #include "base_matrix_complex.hpp"
+#include "base_matrix_index_range.hpp"
 #include "base_matrix_vector.hpp"
 #include "base_utility.hpp"
 
@@ -31,6 +32,7 @@
 #include <cstddef>
 #include <initializer_list>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -50,6 +52,13 @@ namespace Matrix {
  * @tparam N The number of columns in the matrix.
  */
 template <typename T, std::size_t M, std::size_t N> class Matrix {
+  // std::vector<bool> stores packed bits and returns a proxy for a mutable bit.
+#ifdef BASE_MATRIX_USE_STD_VECTOR_
+  using StorageColumn = std::vector<T>;
+#else
+  using StorageColumn = std::array<T, M>;
+#endif
+
 public:
   /* Constant */
   static constexpr std::size_t ROWS = M;
@@ -438,7 +447,8 @@ public:
    * This function provides access to the element at the specified row and
    * column indices, allowing both read and write operations.
    */
-  T &operator()(std::size_t row, std::size_t col) {
+  typename StorageColumn::reference operator()(std::size_t row,
+                                               std::size_t col) {
 
     return this->data[col][row];
   }
@@ -450,7 +460,8 @@ public:
    * This function provides const access to the element at the specified row and
    * column indices, allowing read-only operations.
    */
-  const T &operator()(std::size_t row, std::size_t col) const {
+  typename StorageColumn::const_reference operator()(std::size_t row,
+                                                     std::size_t col) const {
 
     return this->data[col][row];
   }
@@ -668,9 +679,9 @@ public:
 
 /* Variable */
 #ifdef BASE_MATRIX_USE_STD_VECTOR_
-  std::vector<std::vector<T>> data;
+  std::vector<StorageColumn> data;
 #else  // BASE_MATRIX_USE_STD_VECTOR_
-  std::array<std::array<T, M>, N> data;
+  std::array<StorageColumn, N> data;
 #endif // BASE_MATRIX_USE_STD_VECTOR_
 };
 
@@ -913,6 +924,23 @@ inline T output_matrix_trace(const Matrix<T, M, N> &mat) {
   return trace;
 }
 
+namespace MatrixElementwise {
+
+/** @brief Applies a binary operation to contiguous rows within each column. */
+template <typename T, std::size_t M, std::size_t N, typename Operation>
+inline void compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
+                    Matrix<T, M, N> &result, const Operation &operation) {
+  IndexRange::apply<N>([&](std::size_t j) {
+    const auto &left = A.data[j];
+    const auto &right = B.data[j];
+    auto &dest = result.data[j];
+    IndexRange::apply<M>(
+        [&](std::size_t i) { dest[i] = operation(left[i], right[i]); });
+  });
+}
+
+} // namespace MatrixElementwise
+
 /* Matrix Addition */
 namespace MatrixAddMatrix {
 
@@ -1031,9 +1059,20 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
  * @param result The matrix where the result is stored.
  */
 template <typename T, std::size_t M, std::size_t N>
-inline void compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
-                    Matrix<T, M, N> &result) {
+inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
+compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
+        Matrix<T, M, N> &result) {
   Column<T, M, N, M - 1>::compute(A, B, result);
+}
+
+/** @brief Adds corresponding entries with a shared column-wise pack. */
+template <typename T, std::size_t M, std::size_t N>
+inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
+        Matrix<T, M, N> &result) {
+  MatrixElementwise::compute(A, B, result, [](const T &left, const T &right) {
+    return static_cast<T>(left + right);
+  });
 }
 
 } // namespace MatrixAddMatrix
@@ -1191,9 +1230,20 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
  * @param result The matrix where the result is stored.
  */
 template <typename T, std::size_t M, std::size_t N>
-inline void compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
-                    Matrix<T, M, N> &result) {
+inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
+compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
+        Matrix<T, M, N> &result) {
   Column<T, M, N, M - 1>::compute(A, B, result);
+}
+
+/** @brief Subtracts corresponding entries with a shared column-wise pack. */
+template <typename T, std::size_t M, std::size_t N>
+inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
+        Matrix<T, M, N> &result) {
+  MatrixElementwise::compute(A, B, result, [](const T &left, const T &right) {
+    return static_cast<T>(left - right);
+  });
 }
 
 } // namespace MatrixSubMatrix
@@ -2097,6 +2147,16 @@ struct Core<T, M, K, N, I, J, 0> {
   }
 };
 
+/** @brief The first product of two bits is true when both bits are set. */
+template <std::size_t M, std::size_t K, std::size_t N, std::size_t I,
+          std::size_t J>
+struct Core<bool, M, K, N, I, J, 0> {
+  static bool compute(const Matrix<bool, M, K> &A,
+                      const Matrix<bool, K, N> &B) {
+    return A.template get<I, 0>() && B.template get<0, J>();
+  }
+};
+
 // After completing the J column, go to the next row I
 template <typename T, std::size_t M, std::size_t K, std::size_t N,
           std::size_t I, std::size_t J>
@@ -2218,9 +2278,37 @@ struct Column<T, M, K, N, 0> {
  * @param result The resulting matrix where the product is stored.
  */
 template <typename T, std::size_t M, std::size_t K, std::size_t N>
-inline void compute(const Matrix<T, M, K> &A, const Matrix<T, K, N> &B,
-                    Matrix<T, M, N> &result) {
+inline typename std::enable_if<!IndexRange::UsePack<T>::value>::type
+compute(const Matrix<T, M, K> &A, const Matrix<T, K, N> &B,
+        Matrix<T, M, N> &result) {
   Column<T, M, K, N, M - 1>::compute(A, B, result);
+}
+
+/**
+ * @brief Accumulates each output column in increasing inner-index order.
+ *
+ * The first product initializes each entry. Every subsequent product is
+ * added on the left and the partial sum is converted back to the element type.
+ */
+template <typename T, std::size_t M, std::size_t K, std::size_t N>
+inline typename std::enable_if<IndexRange::UsePack<T>::value>::type
+compute(const Matrix<T, M, K> &A, const Matrix<T, K, N> &B,
+        Matrix<T, M, N> &result) {
+  IndexRange::apply<(K == 0 ? 0 : N)>([&](std::size_t j) {
+    auto &dest = result.data[j];
+    const auto &right = B.data[j];
+    IndexRange::apply<M>([&](std::size_t i) {
+      const auto first = A.data[0][i] * right[0];
+      dest[i] = static_cast<T>(first);
+    });
+    IndexRange::Range<(K == 0 ? 0 : K - 1)>::run(1, [&](std::size_t k) {
+      const auto &left = A.data[k];
+      const T factor = right[k];
+      IndexRange::apply<M>([&](std::size_t i) {
+        dest[i] = static_cast<T>(left[i] * factor + static_cast<T>(dest[i]));
+      });
+    });
+  });
 }
 
 } // namespace MatrixMultiplyMatrix
@@ -2232,9 +2320,9 @@ inline void compute(const Matrix<T, M, K> &A, const Matrix<T, K, N> &B,
  * performs matrix multiplication, and returns the resulting matrix.
  *
  * @tparam T The type of the matrix elements.
- * @tparam M The number of columns in matrix A.
- * @tparam K The number of rows in matrix A and cols in matrix B.
- * @tparam N The number of rows in matrix B.
+ * @tparam M The number of rows in matrix A.
+ * @tparam K The number of columns in matrix A and rows in matrix B.
+ * @tparam N The number of columns in matrix B.
  * @param A The first matrix to multiply.
  * @param B The second matrix to multiply.
  * @return Matrix<T, M, N> The resulting matrix after multiplication.
@@ -2250,7 +2338,8 @@ inline Matrix<T, M, N> operator*(const Matrix<T, M, K> &A,
     for (std::size_t j = 0; j < N; ++j) {
       T sum = 0;
       for (std::size_t k = 0; k < K; ++k) {
-        sum += A(i, k) * B(k, j);
+        IndexRange::Accumulate<std::is_arithmetic<T>::value>::run(
+            sum, A(i, k) * B(k, j));
       }
       result(i, j) = sum;
     }
