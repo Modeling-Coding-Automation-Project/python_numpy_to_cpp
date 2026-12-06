@@ -257,3 +257,21 @@ auto right = searchsorted_right(a, 3);   // 3
 `where(condition, x, y)` は、条件行列の各要素が非ゼロなら `x`、ゼロなら `y` を選び、条件と同じ形状の密行列を返します。`x` と `y` は同じ要素型とし、それぞれスカラーか条件と同じ形状の行列を渡します。
 
 `auto p = nonzero(A);` は、非ゼロ要素の位置を行優先順に集めます。ベクトルなら `p.indices[k]`、2 次元行列なら `(p.rows[k], p.cols[k])` が 0 始まりの位置です。結果の配列では `0 <= k < p.count` の範囲を使います。[C++ サンプル](../sample/matrix_action.cpp)・[Python サンプル](../sample/matrix_action.py)
+
+---
+
+## 3.12 1 次元の線形補間
+
+`interp(x, xp, fp)` は、隣り合う観測点 `(xp[i], fp[i])` を直線で結び、位置 `x` での値を求めます。NumPy の3引数形式に対応し、観測範囲より左では `fp` の先頭の値、右では末尾の値を返します。観測点が1点なら、どの位置でもその値になります。[NumPy の interp](https://numpy.org/doc/stable/reference/generated/numpy.interp.html)
+
+`xp` と `fp` には同じ長さの密ベクトルを使い、観測点を1点以上用意します。行ベクトルと列ベクトルは組み合わせて使えます。`xp` は NaN を含まない整数または実数を狭義の昇順に、`fp` は各点の値を対応する順に並べます。
+
+```cpp
+auto xp = make_DenseMatrix<1, 3>(0.0, 2.0, 5.0);
+auto fp = make_DenseMatrix<1, 3>(10.0, 14.0, 8.0);
+auto value = interp(3.5, xp, fp);  // 11.0
+auto query = make_DenseMatrix<2, 3>(-1.0, 1.0, 2.0, 3.5, 5.0, 6.0);
+auto values = interp(query, xp, fp);  // [[10, 12, 14], [11, 8, 8]]
+```
+
+`x` には整数または実数のスカラー、密行列、対角行列、疎行列を渡せます。スカラー入力にはスカラー、行列入力には同じ形状の密行列を返します。補間値の型は `double` です。`fp` が複素数なら、実部と虚部を個別に補間した `Complex<double>` が各点の値になります。[C++ サンプル](../sample/math_operation.cpp)・[Python サンプル](../sample/math_operation.py)
