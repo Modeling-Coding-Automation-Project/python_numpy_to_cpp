@@ -4324,7 +4324,7 @@ template <class Operation> struct StoredTraversal<DefSparse, Operation> {
  * @param args Additional arguments passed by reference to each invocation.
  */
 template <class Operation, class A, class... Args>
-inline void visit_stored_impl(std::true_type, A &a, Args &...args) {
+inline void visit_stored_implement(std::true_type, A &a, Args &...args) {
   stored_positions(typename A::Matrix_Type{}, a,
                    [&](Position p) { Operation::apply(p, a, args...); });
 }
@@ -4341,7 +4341,7 @@ inline void visit_stored_impl(std::true_type, A &a, Args &...args) {
  * @param args Additional arguments passed by reference to each invocation.
  */
 template <class Operation, class A, class... Args>
-inline void visit_stored_impl(std::false_type, A &a, Args &...args) {
+inline void visit_stored_implement(std::false_type, A &a, Args &...args) {
   StoredTraversal<typename A::Matrix_Type, Operation>::run(a, args...);
 }
 
@@ -4359,7 +4359,7 @@ template <class Operation, class A, class... Args>
 inline void visit_stored(A &a, Args &...args) {
   using Native = typename std::remove_cv<A>::type;
   using Shared = MatrixTraversal::Share<Native, Native, A::ROWS, A::COLS>;
-  visit_stored_impl<Operation>(Shared{}, a, args...);
+  visit_stored_implement<Operation>(Shared{}, a, args...);
 }
 
 /**
@@ -5007,7 +5007,7 @@ inline typename DiffShape<A, Axis0>::Result difference(const A &a) {
   typename Shape::Result result;
   using Result = typename Shape::Result;
   using Shared = MatrixTraversal::Share<Result, A, Result::ROWS, Result::COLS>;
-  visit_stored_impl<DifferenceEntry<Shape::down>>(Shared{}, result, a);
+  visit_stored_implement<DifferenceEntry<Shape::down>>(Shared{}, result, a);
   return result;
 }
 

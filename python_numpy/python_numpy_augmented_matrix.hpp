@@ -49,8 +49,10 @@ struct is_tuple<std::tuple<Args...>> : std::true_type {};
  * @param n The number to compute the square root of.
  * @return The integer square root of n, or 0 if n is not a perfect square.
  */
-constexpr std::size_t get_square_root_impl(std::size_t n, std::size_t i) {
-  return (i * i == n) ? i : (i * i > n) ? 0 : get_square_root_impl(n, i + 1);
+constexpr std::size_t get_square_root_implement(std::size_t n, std::size_t i) {
+  return (i * i == n)  ? i
+         : (i * i > n) ? 0
+                       : get_square_root_implement(n, i + 1);
 }
 
 /**
@@ -59,7 +61,7 @@ constexpr std::size_t get_square_root_impl(std::size_t n, std::size_t i) {
  * @return The integer square root of n, or 0 if n is not a perfect square.
  */
 constexpr std::size_t get_square_root(std::size_t n) {
-  return (n == 0) ? 0 : get_square_root_impl(n, 1);
+  return (n == 0) ? 0 : get_square_root_implement(n, 1);
 }
 
 /**
@@ -414,10 +416,11 @@ inline Value_Type &get_matrix_element_ref(Tuple_Type &matrix_tuple,
  * selected matrix.
  */
 template <typename Tuple_Type, typename Value_Type, std::size_t... Indices>
-inline Value_Type
-dynamic_tuple_access_impl(const Tuple_Type &matrix_tuple, std::size_t tuple_idx,
-                          std::size_t local_row, std::size_t local_col,
-                          index_sequence<Indices...>) {
+inline Value_Type dynamic_tuple_access_implement(const Tuple_Type &matrix_tuple,
+                                                 std::size_t tuple_idx,
+                                                 std::size_t local_row,
+                                                 std::size_t local_col,
+                                                 index_sequence<Indices...>) {
   using FuncType = Value_Type (*)(const Tuple_Type &, std::size_t, std::size_t);
   static const FuncType func_array[] = {
       &get_matrix_element<Indices, Tuple_Type, Value_Type>...};
@@ -469,7 +472,7 @@ dynamic_tuple_access(const Tuple_Type &matrix_tuple, std::size_t tuple_idx,
                      std::size_t local_row, std::size_t local_col) {
   constexpr std::size_t TupleSize = std::tuple_size<Tuple_Type>::value;
 
-  return dynamic_tuple_access_impl<Tuple_Type, Value_Type>(
+  return dynamic_tuple_access_implement<Tuple_Type, Value_Type>(
       matrix_tuple, tuple_idx, local_row, local_col,
       make_index_sequence<TupleSize>{});
 }

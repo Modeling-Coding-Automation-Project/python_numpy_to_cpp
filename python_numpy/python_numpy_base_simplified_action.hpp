@@ -482,7 +482,7 @@ struct Product {
   static Result compute(const A &a, const B &b, std::true_type) {
     Result result;
     using Shared = MatrixTraversal::Share<A, B, Result::ROWS, Result::COLS>;
-    NumpyMathDetail::visit_stored_impl<Product>(Shared{}, result, a, b);
+    NumpyMathDetail::visit_stored_implement<Product>(Shared{}, result, a, b);
     return result;
   }
 
@@ -2843,8 +2843,8 @@ where(const Condition &condition, const X &x, const Y &y) -> DenseMatrix_Type<
   DenseMatrix_Type<T, Condition::ROWS, Condition::COLS> result;
   using Shared = MatrixTraversal::Share<Condition, decltype(result),
                                         Condition::ROWS, Condition::COLS>;
-  NumpyMathDetail::visit_stored_impl<WhereOperation::Select>(Shared{}, result,
-                                                             condition, x, y);
+  NumpyMathDetail::visit_stored_implement<WhereOperation::Select>(
+      Shared{}, result, condition, x, y);
   return result;
 }
 

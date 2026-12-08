@@ -151,8 +151,8 @@ inline void shared(Base::Matrix::CompiledSparseMatrix<T, M, N, I, P> &y,
  * @param b Lower matrix.
  */
 template <typename Y, typename A, typename B>
-inline void update_impl(Y &y, const A &a, const B &b, std::true_type,
-                        std::false_type) {
+inline void update_implement(Y &y, const A &a, const B &b, std::true_type,
+                             std::false_type) {
   Base::Matrix::update_vertically_concatenated_matrix(y.matrix, a.matrix,
                                                       b.matrix);
 }
@@ -169,8 +169,8 @@ inline void update_impl(Y &y, const A &a, const B &b, std::true_type,
  * @param b Right matrix.
  */
 template <typename Y, typename A, typename B>
-inline void update_impl(Y &y, const A &a, const B &b, std::false_type,
-                        std::false_type) {
+inline void update_implement(Y &y, const A &a, const B &b, std::false_type,
+                             std::false_type) {
   Base::Matrix::update_horizontally_concatenated_matrix(y.matrix, a.matrix,
                                                         b.matrix);
 }
@@ -191,7 +191,8 @@ inline void update_impl(Y &y, const A &a, const B &b, std::false_type,
  * horizontal).
  */
 template <typename Y, typename A, typename B, typename D>
-inline void update_impl(Y &y, const A &a, const B &b, D d, std::true_type) {
+inline void update_implement(Y &y, const A &a, const B &b, D d,
+                             std::true_type) {
   shared(y.matrix, a, b, d);
 }
 /**
@@ -213,9 +214,9 @@ inline void update_impl(Y &y, const A &a, const B &b, D d, std::true_type) {
  */
 template <typename Y, typename A, typename B, typename D>
 inline void update(Y &y, const A &a, const B &b, D d) {
-  update_impl(y, a, b, d,
-              SparseResultOperation::Share<typename Y::Value_Complex_Type,
-                                           Y::ROWS, Y::COLS>{});
+  update_implement(y, a, b, d,
+                   SparseResultOperation::Share<typename Y::Value_Complex_Type,
+                                                Y::ROWS, Y::COLS>{});
 }
 /**
  * @brief Stacks the first matrix above the second.
@@ -230,7 +231,8 @@ inline void update(Y &y, const A &a, const B &b, D d) {
  * @return Matrix containing both inputs in the requested order.
  */
 template <typename Y, typename A, typename B>
-inline Y make_impl(const A &a, const B &b, std::true_type, std::false_type) {
+inline Y make_implement(const A &a, const B &b, std::true_type,
+                        std::false_type) {
   return Y(Base::Matrix::concatenate_vertically(a.matrix, b.matrix));
 }
 /**
@@ -246,7 +248,8 @@ inline Y make_impl(const A &a, const B &b, std::true_type, std::false_type) {
  * @return Matrix containing both inputs in the requested order.
  */
 template <typename Y, typename A, typename B>
-inline Y make_impl(const A &a, const B &b, std::false_type, std::false_type) {
+inline Y make_implement(const A &a, const B &b, std::false_type,
+                        std::false_type) {
   return Y(Base::Matrix::concatenate_horizontally(a.matrix, b.matrix));
 }
 /**
@@ -266,7 +269,7 @@ inline Y make_impl(const A &a, const B &b, std::false_type, std::false_type) {
  * @return Matrix containing both inputs in the requested order.
  */
 template <typename Y, typename A, typename B, typename D>
-inline Y make_impl(const A &a, const B &b, D d, std::true_type) {
+inline Y make_implement(const A &a, const B &b, D d, std::true_type) {
   Y out;
   shared(out.matrix, a, b, d);
   return out;
@@ -290,7 +293,7 @@ inline Y make_impl(const A &a, const B &b, D d, std::true_type) {
  */
 template <typename Y, typename A, typename B, typename D>
 inline Y make(const A &a, const B &b, D d) {
-  return make_impl<Y>(
+  return make_implement<Y>(
       a, b, d,
       SparseResultOperation::Share<typename Y::Value_Complex_Type, Y::ROWS,
                                    Y::COLS>{});
