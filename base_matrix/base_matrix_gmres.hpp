@@ -141,12 +141,31 @@ template <typename T, std::size_t N> struct Loop<T, N, N> {
   static inline void clear_inactive(Vector<T, N> &, std::size_t) {}
 };
 
-/** @brief Large vector operations use fixed packs with the same active prefix.
+/**
+ * @brief Manages the active leading coordinates of a GMRES work vector.
+ *
+ * Each operation shares bounded index packs across the fixed-capacity vector.
+ * The active dimension can change between solver steps.
+ *
+ * @tparam T Vector element type.
+ * @tparam N Vector storage capacity.
  */
 template <typename T, std::size_t N> struct Shared {
+  /**
+   * @brief Resets all coordinates to the zero value of the element type.
+   *
+   * @param out Work vector to clear.
+   */
   static void clear(Vector<T, N> &out) {
     IndexRange::apply<N>([&](std::size_t i) { out[i] = T(); });
   }
+  /**
+   * @brief Copies only the active prefix into the destination.
+   *
+   * @param in Source work vector.
+   * @param out Destination whose inactive suffix is retained.
+   * @param active Number of leading coordinates in the active subspace.
+   */
   static void copy_active(const Vector<T, N> &in, Vector<T, N> &out,
                           std::size_t active) {
     IndexRange::apply<N>([&](std::size_t i) {
@@ -154,6 +173,12 @@ template <typename T, std::size_t N> struct Shared {
         out[i] = in[i];
     });
   }
+  /**
+   * @brief Zeros the suffix following the active coordinates.
+   *
+   * @param out Work vector whose trailing coordinates are to be cleared.
+   * @param active Number of leading coordinates in the active subspace.
+   */
   static void clear_inactive(Vector<T, N> &out, std::size_t active) {
     IndexRange::apply<N>([&](std::size_t i) {
       if (i >= active)
@@ -161,6 +186,13 @@ template <typename T, std::size_t N> struct Shared {
     });
   }
 };
+/**
+ * @brief Selects the shared or coordinate traversal for GMRES work-vector
+ * operations.
+ *
+ * @tparam T Vector element type.
+ * @tparam N Vector storage capacity.
+ */
 template <typename T, std::size_t N>
 using Traversal =
     IndexRange::SelectTraversal<T, N, 1, 1, Shared<T, N>, Loop<T, N, 0>>;
@@ -264,9 +296,25 @@ struct Column<T, N, N, FullSize> {
                              Vector<T, N> &, std::size_t) {}
 };
 
-/** @brief Adds active matrix columns in the same order as the coordinate
- * kernel. */
+/**
+ * @brief Multiplies by the leading square block of a dense operator.
+ *
+ * Visits columns first and accumulates their contributions into the output
+ * rows.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam N Order of the square coefficient matrix.
+ * @tparam Full Whether the active subspace spans all N coordinates.
+ */
 template <typename T, std::size_t N, bool Full> struct SharedColumn {
+  /**
+   * @brief Adds the active matrix-vector product to the supplied output.
+   *
+   * @param matrix Input coefficient matrix.
+   * @param input Vector multiplied by the operator.
+   * @param output Accumulator for the active output rows.
+   * @param active Number of leading rows and columns to use when Full is false.
+   */
   static void compute(const Matrix<T, N, N> &matrix, const Vector<T, N> &input,
                       Vector<T, N> &output, std::size_t active) {
     IndexRange::apply<N>([&](std::size_t j) {
@@ -279,6 +327,14 @@ template <typename T, std::size_t N, bool Full> struct SharedColumn {
     });
   }
 };
+/**
+ * @brief Selects the shared or coordinate traversal for dense active-block
+ * multiplication.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam N Order of the square coefficient matrix.
+ * @tparam Full Whether to multiply by the entire square matrix.
+ */
 template <typename T, std::size_t N, bool Full>
 using Traversal =
     IndexRange::SelectTraversal<T, N, N, 1, SharedColumn<T, N, Full>,
@@ -408,8 +464,21 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, N> {
                              Vector<T, N> &) {}
 };
 
-/** @brief Shares the expansion of each fixed-size row or column. */
+/**
+ * @brief Applies the transpose of a dense matrix to a vector.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ */
 template <typename T, std::size_t M, std::size_t N> struct Shared {
+  /**
+   * @brief Forms each output component by summing down one matrix column.
+   *
+   * @param matrix Input coefficient matrix.
+   * @param input Vector of M row coefficients.
+   * @param out Destination vector for the N column products.
+   */
   static void compute(const Matrix<T, M, N> &matrix, const Vector<T, M> &input,
                       Vector<T, N> &out) {
     IndexRange::apply<N>([&](std::size_t j) {
@@ -419,6 +488,14 @@ template <typename T, std::size_t M, std::size_t N> struct Shared {
     });
   }
 };
+/**
+ * @brief Selects the shared or coordinate traversal for dense transpose
+ * multiplication.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ */
 template <typename T, std::size_t M, std::size_t N>
 using Traversal = IndexRange::SelectTraversal<T, M, N, 1, Shared<T, M, N>,
                                               Column<T, M, N, 0>>;
@@ -574,8 +651,24 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, N> {
                              Matrix<T, N, N> &, Vector<T, N> &) {}
 };
 
-/** @brief Shares the expansion of each fixed-size row or column. */
+/**
+ * @brief Forms the dense normal equations for a least-squares system.
+ *
+ * Accumulates each column inner product in ascending row order.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ */
 template <typename T, std::size_t M, std::size_t N> struct Shared {
+  /**
+   * @brief Computes the Gram matrix and the projected right-hand side.
+   *
+   * @param matrix Input coefficient matrix.
+   * @param rhs Right-hand side vector.
+   * @param gram Destination for the transpose of the matrix times the matrix.
+   * @param normal_rhs Destination for the transpose of the matrix times rhs.
+   */
   static void compute(const Matrix<T, M, N> &matrix, const Vector<T, M> &rhs,
                       Matrix<T, N, N> &gram, Vector<T, N> &normal_rhs) {
     IndexRange::apply<N>([&](std::size_t j) {
@@ -591,6 +684,14 @@ template <typename T, std::size_t M, std::size_t N> struct Shared {
     });
   }
 };
+/**
+ * @brief Selects the shared or coordinate traversal for dense normal-equation
+ * assembly.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ */
 template <typename T, std::size_t M, std::size_t N>
 using Traversal = IndexRange::SelectTraversal<T, M, N, N, Shared<T, M, N>,
                                               Column<T, M, N, 0>>;
@@ -671,8 +772,19 @@ template <typename T, std::size_t N> struct Column<T, N, N> {
   static inline void compute(Matrix<T, N, N> &, Vector<T, N> &) {}
 };
 
-/** @brief Shares the expansion of each fixed-size row or column. */
+/**
+ * @brief Initializes the accumulators for the normal equations.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam N Number of unknowns and order of the Gram matrix.
+ */
 template <typename T, std::size_t N> struct Shared {
+  /**
+   * @brief Zeros the Gram matrix and the projected right-hand side.
+   *
+   * @param gram Destination N-by-N Gram matrix.
+   * @param normal_rhs Destination vector of length N.
+   */
   static void compute(Matrix<T, N, N> &gram, Vector<T, N> &normal_rhs) {
     IndexRange::apply<N>([&](std::size_t j) {
       IndexRange::apply<N>([&](std::size_t i) { gram(i, j) = T(); });
@@ -680,6 +792,13 @@ template <typename T, std::size_t N> struct Shared {
     });
   }
 };
+/**
+ * @brief Selects the shared or coordinate traversal for clearing the normal
+ * equations.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam N Number of unknowns.
+ */
 template <typename T, std::size_t N>
 using Traversal =
     IndexRange::SelectTraversal<T, N, N, 1, Shared<T, N>, Column<T, N, 0>>;
@@ -808,8 +927,25 @@ template <typename T, std::size_t M, std::size_t N> struct Row<T, M, N, M> {
                              const Vector<T, N> &, Vector<T, N> &) {}
 };
 
-/** @brief Shares the expansion of each fixed-size row or column. */
+/**
+ * @brief Computes the projection of a least-squares residual into the solution
+ * space.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ */
 template <typename T, std::size_t M, std::size_t N> struct Shared {
+  /**
+   * @brief Accumulates the contribution of each row to the transpose of the
+   * matrix times (rhs - matrix * solution).
+   *
+   * @param matrix Input coefficient matrix.
+   * @param rhs Right-hand side vector.
+   * @param solution Current solution vector.
+   * @param stationarity Vector accumulating the transpose of the matrix times
+   * the residual.
+   */
   static void compute(const Matrix<T, M, N> &matrix, const Vector<T, M> &rhs,
                       const Vector<T, N> &solution,
                       Vector<T, N> &stationarity) {
@@ -822,6 +958,14 @@ template <typename T, std::size_t M, std::size_t N> struct Shared {
     });
   }
 };
+/**
+ * @brief Selects the shared or coordinate traversal for the dense normal
+ * residual.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ */
 template <typename T, std::size_t M, std::size_t N>
 using Traversal =
     IndexRange::SelectTraversal<T, M, N, 1, Shared<T, M, N>, Row<T, M, N, 0>>;
@@ -917,8 +1061,23 @@ template <typename T, std::size_t M, std::size_t N> struct Row<T, M, N, M> {
                              Vector<T, M> &) {}
 };
 
-/** @brief Shares the expansion of each fixed-size row or column. */
+/**
+ * @brief Computes the first matrix-vector product in a dense normal operator.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ */
 template <typename T, std::size_t M, std::size_t N> struct Shared {
+  /**
+   * @brief Adds each row product to the intermediate vector before applying the
+   * transpose.
+   *
+   * @param matrix Input coefficient matrix.
+   * @param input Vector of N solution-space coefficients.
+   * @param intermediate Accumulator of length M for the product of matrix and
+   * input.
+   */
   static void compute(const Matrix<T, M, N> &matrix, const Vector<T, N> &input,
                       Vector<T, M> &intermediate) {
     IndexRange::apply<M>([&](std::size_t i) {
@@ -927,6 +1086,14 @@ template <typename T, std::size_t M, std::size_t N> struct Shared {
     });
   }
 };
+/**
+ * @brief Selects the shared or coordinate traversal for the dense normal
+ * product.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ */
 template <typename T, std::size_t M, std::size_t N>
 using Traversal =
     IndexRange::SelectTraversal<T, M, N, 1, Shared<T, M, N>, Row<T, M, N, 0>>;
@@ -934,12 +1101,27 @@ using Traversal =
 } // namespace DenseNormalProduct
 
 /* Sparse matrix-vector multiplication in the leading active subspace. */
-/** @brief Dispatches rows by their length so equal CSR spans share code.
- * Row numbers and offsets are arguments; values and duplicated indices are
- * consumed in their original ascending storage order.
+/**
+ * @brief Dispatches each sparse row to an operation specialized for its stored
+ * length.
+ *
+ * Rows with equal lengths reuse one specialization. Each invocation receives
+ * the row number and its first CSR offset.
+ *
+ * @tparam Pointers CSR row-pointer type.
+ * @tparam Rows Number of CSR rows to visit.
+ * @tparam Operation Row operation providing a static row<Count> member.
  */
 template <typename Pointers, std::size_t Rows, typename Operation>
 struct SharedSparseRows {
+  /**
+   * @brief Calls the row operation in the order given by the index pack.
+   *
+   * @tparam I Row indices to process.
+   * @tparam Args Types of the arguments forwarded to each row operation.
+   * @param args Matrix, vectors, and any active-subspace arguments required by
+   * the operation.
+   */
   template <std::size_t... I, typename... Args>
   static void visit(TemplatesOperation::SparseDetail::IndexPack<I...>,
                     Args &...args) {
@@ -951,6 +1133,12 @@ struct SharedSparseRows {
          0)...};
     (void)ordered;
   }
+  /**
+   * @brief Visits all CSR rows in ascending order.
+   *
+   * @tparam Args Types of the row-operation arguments.
+   * @param args Operands and destinations shared by the row invocations.
+   */
   template <typename... Args> static void compute(Args &...args) {
     visit(
         typename TemplatesOperation::SparseDetail::MakeIndexPack<Rows>::type{},
@@ -1074,9 +1262,30 @@ struct Row<T, N, CSRIndicesType, CSRPointersType, N> {
       const Vector<T, N> &, Vector<T, N> &, std::size_t) {}
 };
 
-/** @brief Evaluates each CSR row using a shared fixed-length range. */
+/**
+ * @brief Multiplies the active leading block of a sparse square matrix by a
+ * vector.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam N Order of the square coefficient matrix.
+ * @tparam Indices CSR column-index type.
+ * @tparam Pointers CSR row-pointer type.
+ */
 template <typename T, std::size_t N, typename Indices, typename Pointers>
 struct Shared {
+  /**
+   * @brief Resets the output component and sums the stored entries whose row
+   * and column lie in the active subspace.
+   *
+   * @tparam Count Number of stored entries in this row.
+   * @param i Zero-based row index.
+   * @param first Offset of the row's first stored value.
+   * @param matrix Input coefficient matrix.
+   * @param input Vector multiplied by the sparse matrix.
+   * @param out Product vector receiving the value for row i, including zero for
+   * an inactive row.
+   * @param active Number of leading coordinates in the active subspace.
+   */
   template <std::size_t Count>
   static void
   row(std::size_t i, std::size_t first,
@@ -1093,6 +1302,15 @@ struct Shared {
     }
   }
 };
+/**
+ * @brief Selects the shared or coordinate traversal for sparse active-block
+ * multiplication.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam N Order of the square coefficient matrix.
+ * @tparam Indices CSR column-index type.
+ * @tparam Pointers CSR row-pointer type.
+ */
 template <typename T, std::size_t N, typename Indices, typename Pointers>
 using Traversal = typename std::conditional<
     IndexRange::UsePack<T>::value &&
@@ -1295,10 +1513,30 @@ struct Row<T, M, N, CSRIndicesType, CSRPointersType, M> {
       const Vector<T, M> &, Matrix<T, N, N> &, Vector<T, N> &) {}
 };
 
-/** @brief Evaluates each CSR row using a shared fixed-length range. */
+/**
+ * @brief Assembles normal equations from the stored rows of a sparse matrix.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ * @tparam Indices CSR column-index type.
+ * @tparam Pointers CSR row-pointer type.
+ */
 template <typename T, std::size_t M, std::size_t N, typename Indices,
           typename Pointers>
 struct Shared {
+  /**
+   * @brief Accumulates the outer product of the stored row with itself and
+   * projects the right-hand side for that row.
+   *
+   * @tparam Count Number of stored entries in this row.
+   * @param i Zero-based row index.
+   * @param first Offset of the row's first stored value.
+   * @param matrix Input coefficient matrix.
+   * @param rhs Right-hand side vector.
+   * @param gram Gram matrix that accumulates the row contributions.
+   * @param normal_rhs Accumulator for the transpose of the matrix times rhs.
+   */
   template <std::size_t Count>
   static void
   row(std::size_t i, std::size_t first,
@@ -1317,6 +1555,16 @@ struct Shared {
     });
   }
 };
+/**
+ * @brief Selects the shared or coordinate traversal for sparse normal-equation
+ * assembly.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ * @tparam Indices CSR column-index type.
+ * @tparam Pointers CSR row-pointer type.
+ */
 template <typename T, std::size_t M, std::size_t N, typename Indices,
           typename Pointers>
 using Traversal = typename std::conditional<
@@ -1446,10 +1694,29 @@ struct Row<T, M, N, CSRIndicesType, CSRPointersType, M> {
       const Vector<T, M> &, Vector<T, N> &) {}
 };
 
-/** @brief Evaluates each CSR row using a shared fixed-length range. */
+/**
+ * @brief Multiplies the transpose of a sparse matrix by a vector.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ * @tparam Indices CSR column-index type.
+ * @tparam Pointers CSR row-pointer type.
+ */
 template <typename T, std::size_t M, std::size_t N, typename Indices,
           typename Pointers>
 struct Shared {
+  /**
+   * @brief Scatters the row contributions to output coordinates selected by the
+   * stored columns.
+   *
+   * @tparam Count Number of stored entries in this row.
+   * @param i Zero-based row index.
+   * @param first Offset of the row's first stored value.
+   * @param matrix Input coefficient matrix.
+   * @param input Vector of M coefficients, one per source row.
+   * @param out Accumulator for the transposed product.
+   */
   template <std::size_t Count>
   static void
   row(std::size_t i, std::size_t first,
@@ -1461,6 +1728,16 @@ struct Shared {
     });
   }
 };
+/**
+ * @brief Selects the shared or coordinate traversal for sparse transpose
+ * multiplication.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ * @tparam Indices CSR column-index type.
+ * @tparam Pointers CSR row-pointer type.
+ */
 template <typename T, std::size_t M, std::size_t N, typename Indices,
           typename Pointers>
 using Traversal = typename std::conditional<
@@ -1598,10 +1875,31 @@ struct Row<T, M, N, CSRIndicesType, CSRPointersType, M> {
       const Vector<T, M> &, const Vector<T, N> &, Vector<T, N> &) {}
 };
 
-/** @brief Evaluates each CSR row using a shared fixed-length range. */
+/**
+ * @brief Projects a least-squares residual using the sparse coefficient matrix.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ * @tparam Indices CSR column-index type.
+ * @tparam Pointers CSR row-pointer type.
+ */
 template <typename T, std::size_t M, std::size_t N, typename Indices,
           typename Pointers>
 struct Shared {
+  /**
+   * @brief Computes rhs[i] minus the row product, then adds that residual times
+   * each stored coefficient to its column.
+   *
+   * @tparam Count Number of stored entries in this row.
+   * @param i Zero-based row index.
+   * @param first Offset of the row's first stored value.
+   * @param matrix Input coefficient matrix.
+   * @param rhs Right-hand side vector.
+   * @param solution Current solution vector.
+   * @param stationarity Vector accumulating the transpose of the matrix times
+   * the residual.
+   */
   template <std::size_t Count>
   static void
   row(std::size_t i, std::size_t first,
@@ -1620,6 +1918,16 @@ struct Shared {
     });
   }
 };
+/**
+ * @brief Selects the shared or coordinate traversal for the sparse normal
+ * residual.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ * @tparam Indices CSR column-index type.
+ * @tparam Pointers CSR row-pointer type.
+ */
 template <typename T, std::size_t M, std::size_t N, typename Indices,
           typename Pointers>
 using Traversal = typename std::conditional<
@@ -1740,10 +2048,30 @@ struct Row<T, M, N, CSRIndicesType, CSRPointersType, M> {
       const Vector<T, N> &, Vector<T, M> &) {}
 };
 
-/** @brief Evaluates each CSR row using a shared fixed-length range. */
+/**
+ * @brief Applies a sparse matrix in the first stage of a normal operator.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ * @tparam Indices CSR column-index type.
+ * @tparam Pointers CSR row-pointer type.
+ */
 template <typename T, std::size_t M, std::size_t N, typename Indices,
           typename Pointers>
 struct Shared {
+  /**
+   * @brief Accumulates the row product using its stored columns in ascending
+   * slot order.
+   *
+   * @tparam Count Number of stored entries in this row.
+   * @param i Zero-based row index.
+   * @param first Offset of the row's first stored value.
+   * @param matrix Input coefficient matrix.
+   * @param input Vector of N solution-space coefficients.
+   * @param intermediate Accumulator for the row products before the transpose
+   * multiplication.
+   */
   template <std::size_t Count>
   static void
   row(std::size_t i, std::size_t first,
@@ -1756,6 +2084,16 @@ struct Shared {
     });
   }
 };
+/**
+ * @brief Selects the shared or coordinate traversal for the sparse normal
+ * product.
+ *
+ * @tparam T Element type of the vectors and coefficient matrix.
+ * @tparam M Number of equations (matrix rows).
+ * @tparam N Number of unknowns (matrix columns).
+ * @tparam Indices CSR column-index type.
+ * @tparam Pointers CSR row-pointer type.
+ */
 template <typename T, std::size_t M, std::size_t N, typename Indices,
           typename Pointers>
 using Traversal = typename std::conditional<

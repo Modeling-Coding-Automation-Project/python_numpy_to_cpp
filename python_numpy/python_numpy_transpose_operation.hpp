@@ -28,6 +28,19 @@
 namespace PythonNumpy {
 
 namespace SparseResultOperation {
+/**
+ * @brief Computes transpose(a) * b for sparse operands.
+ *
+ * Writes the product into the CSR storage of the output wrapper using its known
+ * sparsity pattern.
+ *
+ * @tparam Y Python sparse matrix type with the product shape and pattern.
+ * @tparam A Type of the left operand.
+ * @tparam B Type of the right operand.
+ * @param a Left operand, transposed in the product.
+ * @param b Right operand.
+ * @return Sparse matrix containing transpose(a) * b.
+ */
 template <typename Y, typename A, typename B>
 inline Y multiply_transposed(const A &a, const B &b, std::true_type,
                              std::true_type) {
@@ -35,6 +48,19 @@ inline Y multiply_transposed(const A &a, const B &b, std::true_type,
   Base::Matrix::SparseMatrixTransposeMultiplySparse::compute(a, b, out.matrix);
   return out;
 }
+/**
+ * @brief Computes a * transpose(b) for sparse operands.
+ *
+ * Writes the product into the CSR storage of the output wrapper using its known
+ * sparsity pattern.
+ *
+ * @tparam Y Python sparse matrix type with the product shape and pattern.
+ * @tparam A Type of the left operand.
+ * @tparam B Type of the right operand.
+ * @param a Left operand.
+ * @param b Right operand, transposed in the product.
+ * @return Sparse matrix containing a * transpose(b).
+ */
 template <typename Y, typename A, typename B>
 inline Y multiply_transposed(const A &a, const B &b, std::false_type,
                              std::true_type) {
@@ -42,11 +68,35 @@ inline Y multiply_transposed(const A &a, const B &b, std::false_type,
   Base::Matrix::SparseMatrixMultiplySparseTranspose::compute(a, b, out.matrix);
   return out;
 }
+/**
+ * @brief Computes transpose(a) * b for sparse operands.
+ *
+ * Wraps the product produced by the base matrix multiplication routine.
+ *
+ * @tparam Y Python sparse matrix type with the product shape and pattern.
+ * @tparam A Type of the left operand.
+ * @tparam B Type of the right operand.
+ * @param a Left operand, transposed in the product.
+ * @param b Right operand.
+ * @return Sparse matrix containing transpose(a) * b.
+ */
 template <typename Y, typename A, typename B>
 inline Y multiply_transposed(const A &a, const B &b, std::true_type,
                              std::false_type) {
   return Y(Base::Matrix::matrix_multiply_SparseATranspose_mul_SparseB(a, b));
 }
+/**
+ * @brief Computes a * transpose(b) for sparse operands.
+ *
+ * Wraps the product produced by the base matrix multiplication routine.
+ *
+ * @tparam Y Python sparse matrix type with the product shape and pattern.
+ * @tparam A Type of the left operand.
+ * @tparam B Type of the right operand.
+ * @param a Left operand.
+ * @param b Right operand, transposed in the product.
+ * @return Sparse matrix containing a * transpose(b).
+ */
 template <typename Y, typename A, typename B>
 inline Y multiply_transposed(const A &a, const B &b, std::false_type,
                              std::false_type) {

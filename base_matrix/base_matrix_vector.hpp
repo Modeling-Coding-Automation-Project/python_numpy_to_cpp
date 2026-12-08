@@ -196,8 +196,19 @@ public:
     }
   };
 
-  /** @brief Shared index-pack implementation for large storage. */
+  /**
+   * @brief Computes the inner product of two fixed-length vectors.
+   */
   struct SharedDot {
+    /**
+     * @brief Accumulates pairwise products in increasing index order.
+     *
+     * @tparam U Input element and accumulation type.
+     * @tparam P Number of vector elements.
+     * @param a First input vector.
+     * @param b Second input vector.
+     * @return Inner product converted to the enclosing vector's element type.
+     */
     template <typename U, std::size_t P>
     static T compute(const Vector<U, P> &a, const Vector<U, P> &b) {
       return IndexRange::sum_products<U, P>(
@@ -422,8 +433,18 @@ template <typename T, std::size_t N> struct VectorNormalizeCore<T, N, 0> {
   static void compute(Vector<T, N> &vec, T norm_inv) { vec[0] *= norm_inv; }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Normalizes a vector using a supplied reciprocal norm.
+ */
 struct Shared {
+  /**
+   * @brief Multiplies every component in place by the reciprocal norm.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param vec Vector to scale in place.
+   * @param norm_inv Reciprocal norm used to scale each element.
+   */
   template <typename T, std::size_t N>
   static void compute(Vector<T, N> &vec, T norm_inv) {
     IndexRange::apply<N>([&](std::size_t i) { vec[i] *= norm_inv; });
@@ -550,8 +571,19 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Adds a scalar to a vector.
+ */
 struct Shared {
+  /**
+   * @brief Adds the scalar to every input element.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param vec Input vector.
+   * @param scalar Scalar operand applied to each element.
+   * @param result Destination for the computed values.
+   */
   template <typename T, std::size_t N>
   static void compute(const Vector<T, N> &vec, T scalar, Vector<T, N> &result) {
     IndexRange::apply<N>(
@@ -683,8 +715,19 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Subtracts a scalar from a vector.
+ */
 struct Shared {
+  /**
+   * @brief Subtracts the same scalar from every input element.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param vec Input vector.
+   * @param scalar Scalar operand applied to each element.
+   * @param result Destination for the computed values.
+   */
   template <typename T, std::size_t N>
   static void compute(const Vector<T, N> &vec, T scalar, Vector<T, N> &result) {
     IndexRange::apply<N>(
@@ -786,8 +829,19 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Subtracts a vector from a scalar.
+ */
 struct Shared {
+  /**
+   * @brief Subtracts each vector entry from the left-hand scalar.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param scalar Scalar operand applied to each element.
+   * @param vec Input vector.
+   * @param result Destination for the computed values.
+   */
   template <typename T, std::size_t N>
   static void compute(T scalar, const Vector<T, N> &vec, Vector<T, N> &result) {
     IndexRange::apply<N>(
@@ -892,8 +946,19 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Adds two vectors element by element.
+ */
 struct Shared {
+  /**
+   * @brief Writes the sum of corresponding vector elements.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param a First input vector.
+   * @param b Second input vector.
+   * @param result Destination for the computed values.
+   */
   template <typename T, std::size_t N>
   static void compute(const Vector<T, N> &a, const Vector<T, N> &b,
                       Vector<T, N> &result) {
@@ -996,8 +1061,20 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Subtracts two vectors element by element.
+ */
 struct Shared {
+  /**
+   * @brief Subtracts each right-hand vector element from the corresponding
+   * left-hand element.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param a Left input vector.
+   * @param b Right input vector.
+   * @param result Destination for the computed values.
+   */
   template <typename T, std::size_t N>
   static void compute(const Vector<T, N> &a, const Vector<T, N> &b,
                       Vector<T, N> &result) {
@@ -1098,8 +1175,19 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Scales a vector by a scalar.
+ */
 struct Shared {
+  /**
+   * @brief Multiplies each vector element by the right-hand scalar.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param vec Input vector.
+   * @param scalar Scalar operand applied to each element.
+   * @param result Destination for the computed values.
+   */
   template <typename T, std::size_t N>
   static void compute(const Vector<T, N> &vec, T scalar, Vector<T, N> &result) {
     IndexRange::apply<N>(
@@ -1232,8 +1320,19 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Multiplies two vectors element by element.
+ */
 struct Shared {
+  /**
+   * @brief Writes the product of the two input entries at each index.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param a First input vector.
+   * @param b Second input vector.
+   * @param result Destination for the computed values.
+   */
   template <typename T, std::size_t N>
   static void compute(const Vector<T, N> &a, const Vector<T, N> &b,
                       Vector<T, N> &result) {
@@ -1333,8 +1432,19 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Computes the squared Euclidean norm of a complex vector.
+ */
 struct Shared {
+  /**
+   * @brief Sums the squares of the real and imaginary parts in increasing index
+   * order.
+   *
+   * @tparam T Real component type.
+   * @tparam N Number of vector elements.
+   * @param vec_comp Complex input vector.
+   * @return Sum of squared magnitudes before taking the square root.
+   */
   template <typename T, std::size_t N>
   static T compute(const Vector<Complex<T>, N> &vec_comp) {
     return IndexRange::sum_products<T, N>([&](std::size_t k) {
@@ -1532,8 +1642,18 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Normalizes a complex vector using a real reciprocal norm.
+ */
 struct Shared {
+  /**
+   * @brief Scales both components of each complex entry in place.
+   *
+   * @tparam T Real component type.
+   * @tparam N Number of vector elements.
+   * @param vec Complex vector to scale.
+   * @param norm_inv Reciprocal norm used to scale each element.
+   */
   template <typename T, std::size_t N>
   static void compute(Vector<Complex<T>, N> &vec, T norm_inv) {
     IndexRange::apply<N>([&](std::size_t i) { vec[i] *= norm_inv; });
@@ -1726,8 +1846,21 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
   }
 };
 
-/** @brief Extracts one component using a bounded index pack. */
+/**
+ * @brief Extracts the real components from a complex sequence.
+ *
+ * @tparam Size Number of elements to copy.
+ */
 template <std::size_t Size> struct Shared {
+  /**
+   * @brief Copies the real part at each input index to the corresponding output
+   * index.
+   *
+   * @tparam Output Type of the writable real sequence.
+   * @tparam Input Type of the complex sequence.
+   * @param To_vector Destination with space for Size values.
+   * @param From_vector Source with Size complex elements.
+   */
   template <typename Output, typename Input>
   static void compute(Output &To_vector, const Input &From_vector) {
     IndexRange::apply<Size>(
@@ -1906,8 +2039,21 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
   }
 };
 
-/** @brief Extracts one component using a bounded index pack. */
+/**
+ * @brief Extracts the imaginary components from a complex sequence.
+ *
+ * @tparam Size Number of elements to copy.
+ */
 template <std::size_t Size> struct Shared {
+  /**
+   * @brief Copies the imaginary part at each input index to the corresponding
+   * output index.
+   *
+   * @tparam Output Type of the writable real sequence.
+   * @tparam Input Type of the complex sequence.
+   * @param To_vector Destination with space for Size values.
+   * @param From_vector Source with Size complex elements.
+   */
   template <typename Output, typename Input>
   static void compute(Output &To_vector, const Input &From_vector) {
     IndexRange::apply<Size>(

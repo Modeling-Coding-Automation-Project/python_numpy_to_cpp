@@ -246,11 +246,32 @@ struct ConvolveOutputs<IsRow, OutputLength, OutputLength, Start, LengthA,
   }
 };
 
-/** @brief Expand only the overlapping input interval, in increasing input
- * order. */
+/**
+ * @brief Computes a consecutive interval of the full discrete convolution.
+ *
+ * For each output index k the sum uses only the overlapping pairs a[j] and
+ * b[k-j], in increasing order of j.
+ *
+ * @tparam Row True for row-vector inputs and output, false for column vectors.
+ * @tparam Outputs Number of output samples.
+ * @tparam Start Full convolution index corresponding to the first output.
+ * @tparam LengthA Number of samples in the first input.
+ * @tparam LengthB Number of samples in the second input.
+ * @tparam T Type of the sum of products.
+ */
 template <bool Row, std::size_t Outputs, std::size_t Start, std::size_t LengthA,
           std::size_t LengthB, typename T>
 struct SharedConvolution {
+  /**
+   * @brief Writes the selected convolution samples in the input orientation.
+   *
+   * @tparam A Matrix type of the first vector.
+   * @tparam B Matrix type of the second vector.
+   * @tparam Out Vector-shaped output matrix type.
+   * @param a First input signal.
+   * @param b Second input signal.
+   * @param out Destination for the selected samples.
+   */
   template <class A, class B, class Out>
   static void compute(const A &a, const B &b, Out &out) {
     IndexRange::apply<Outputs>([&](std::size_t i) {

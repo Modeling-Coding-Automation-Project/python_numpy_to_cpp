@@ -257,8 +257,20 @@ template <> struct CheckSparseAvailableEmpty<StaticSparseTests::CustomEmpty> {
 
 #ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 namespace SparseMetadata {
-// A distinct result type makes the selected product implementation observable.
+/**
+ * @brief Marks the result produced by the conventional sparse product
+ * specialization.
+ *
+ * The type carries the expected three stored columns and can be distinguished
+ * from an ordinary sparsity descriptor by the static assertion.
+ */
 struct CustomProductResult : SparseAvailable<ColumnAvailable<true, true, true>> {};
+/**
+ * @brief Specializes the conventional product for the single-row test operand.
+ *
+ * Returning CustomProductResult lets the test detect whether the public product
+ * alias uses the original Product template.
+ */
 template <>
 struct Product<StaticSparseTests::CustomSingleRow, StaticSparseTests::CustomPattern,
                IndexSequence<0>> {
@@ -1039,9 +1051,22 @@ template <typename T> void check_elementwise_and_mixed() {
 }
 
 #ifndef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
-/** @brief Append empty rows to a three-row CSR pattern without adding values.
+/**
+ * @brief Builds CSR row offsets for a three-row test pattern padded with empty
+ * rows.
+ *
+ * @tparam Rows Index pack with one entry for each row boundary, including the
+ * end offset.
  */
 template <class Rows> struct PaddedPointers;
+/**
+ * @brief Repeats the final CSR offset for each appended empty row.
+ *
+ * Offsets 0, 3, 5 and 7 describe the three active rows. All later boundaries
+ * retain offset 7.
+ *
+ * @tparam Rows Zero-based row-boundary indices.
+ */
 template <std::size_t... Rows>
 struct PaddedPointers<TemplatesOperation::SparseDetail::IndexPack<Rows...>> {
   using type = CSRPointers<(Rows == 0   ? 0
@@ -1050,8 +1075,14 @@ struct PaddedPointers<TemplatesOperation::SparseDetail::IndexPack<Rows...>> {
                                         : 7)...>;
 };
 
-/** @brief Compare aliased large sparse products with the same active three-row
- * reference. */
+/**
+ * @brief Checks a transposed sparse product when the output aliases either
+ * operand.
+ *
+ * Compares the stored values of a 256-row case against the fixed-coordinate
+ * reference on the three active rows, including repeated and unsorted column
+ * indices.
+ */
 inline void check_shared_sparse_product() {
   Tester::MCAPTester<double> tester;
   constexpr std::size_t n = 256;

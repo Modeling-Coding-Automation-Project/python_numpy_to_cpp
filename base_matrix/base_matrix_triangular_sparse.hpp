@@ -36,8 +36,21 @@ namespace Base {
 namespace Matrix {
 
 namespace TriangularSparseOperation {
-/** @brief Keep the original substitution for short rows and custom scalar
- * types. */
+/**
+ * @brief Copies a dense matrix into a triangular factor using the original
+ * coordinate substitution.
+ *
+ * The destination sparsity pattern selects the elements that are copied.
+ *
+ * @tparam Upper True for the upper triangle, false for the lower triangle.
+ * @tparam T Scalar type of the matrix or vector elements.
+ * @tparam M Number of rows.
+ * @tparam N Number of columns.
+ * @tparam Indices CSR column-index type.
+ * @tparam Pointers CSR row-pointer type.
+ * @param out Triangular sparse matrix receiving the stored entries.
+ * @param in Dense input matrix with the same shape.
+ */
 template <bool Upper, typename T, std::size_t M, std::size_t N,
           typename Indices, typename Pointers>
 inline void copy(CompiledSparseMatrix<T, M, N, Indices, Pointers> &out,
@@ -45,8 +58,21 @@ inline void copy(CompiledSparseMatrix<T, M, N, Indices, Pointers> &out,
   substitute_dense_to_sparse(out, in);
 }
 
-/** @brief Copy contiguous triangular CSR spans without materializing column
- * indices. */
+/**
+ * @brief Copies each stored triangular row directly from a dense matrix.
+ *
+ * Upper rows start at the diagonal, and lower rows start at column zero. The
+ * row pointers determine how many consecutive elements to copy.
+ *
+ * @tparam Upper True for the upper triangle, false for the lower triangle.
+ * @tparam T Scalar type of the matrix or vector elements.
+ * @tparam M Number of rows.
+ * @tparam N Number of columns.
+ * @tparam Indices CSR column-index type.
+ * @tparam Pointers CSR row-pointer type.
+ * @param out Triangular sparse matrix receiving the stored entries.
+ * @param in Dense input matrix with the same shape.
+ */
 template <bool Upper, typename T, std::size_t M, std::size_t N,
           typename Indices, typename Pointers>
 inline void copy(CompiledSparseMatrix<T, M, N, Indices, Pointers> &out,
@@ -62,6 +88,13 @@ inline void copy(CompiledSparseMatrix<T, M, N, Indices, Pointers> &out,
   });
 }
 
+/**
+ * @brief Selects shared triangular copies for large arithmetic matrices.
+ *
+ * @tparam T Scalar type of the matrix or vector elements.
+ * @tparam M Number of rows.
+ * @tparam N Number of columns.
+ */
 template <typename T, std::size_t M, std::size_t N>
 using UseSharedCopy =
     std::integral_constant<bool,

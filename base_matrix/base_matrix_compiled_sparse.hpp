@@ -240,9 +240,22 @@ public:
     }
   };
 
-  /** @brief Fill stored slots in descending order using reusable index packs.
+  /**
+   * @brief Fills the stored values of a compiled sparse matrix.
    */
   struct SharedFill {
+    /**
+     * @brief Assigns the same value to every occupied CSR slot in descending
+     * storage order.
+     *
+     * @tparam U Element type.
+     * @tparam O Number of output rows.
+     * @tparam P Number of output columns.
+     * @tparam CI CSR column-index type.
+     * @tparam CP CSR row-pointer type.
+     * @param out Sparse matrix whose stored values are filled.
+     * @param value Value assigned to each stored element.
+     */
     template <typename U, std::size_t O, std::size_t P, typename CI,
               typename CP>
     static void compute(CompiledSparseMatrix<U, O, P, CI, CP> &out,
@@ -385,8 +398,23 @@ public:
 /* Output dense matrix */
 namespace OutputDenseMatrix {
 
-/** @brief Scatter each stored row in CSR order, including repeated columns. */
+/**
+ * @brief Scatters stored CSR entries into a dense destination.
+ */
 struct Shared {
+  /**
+   * @brief Visits rows in reverse order and slots in ascending order, so the
+   * last stored entry for a repeated column supplies its value.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam M Number of rows.
+   * @tparam N Number of columns.
+   * @tparam I CSR column-index type.
+   * @tparam P CSR row-pointer type.
+   * @param a Sparse input matrix.
+   * @param out Dense destination, initially zero for a full sparse-to-dense
+   * conversion.
+   */
   template <typename T, std::size_t M, std::size_t N, typename I, typename P>
   static void compute(const CompiledSparseMatrix<T, M, N, I, P> &a,
                       Matrix<T, M, N> &out) {
@@ -2181,8 +2209,21 @@ inline auto output_matrix_transpose(
 /* Convert Real Matrix to Complex Matrix */
 namespace ConvertRealSparseMatrixToComplex {
 
-/** @brief Convert the stored entries in descending CSR order. */
+/**
+ * @brief Copies real CSR values into complex storage.
+ *
+ * @tparam Count Number of occupied CSR slots, visited from last to first.
+ */
 template <std::size_t Count> struct Shared {
+  /**
+   * @brief Writes each real value into the real component at the same CSR
+   * offset.
+   *
+   * @tparam From Type of the source sparse matrix.
+   * @tparam To Type of the output sparse matrix with matching CSR storage.
+   * @param a Input matrix supplying the stored values.
+   * @param out Destination matrix with the same sparsity pattern.
+   */
   template <typename From, typename To>
   static void compute(const From &a, To &out) {
     IndexRange::apply<Count>([&](std::size_t k) {
@@ -2332,8 +2373,21 @@ convert_matrix_real_to_complex(
 /* Get Real Matrix from Complex Matrix */
 namespace GetRealSparseMatrixFromComplex {
 
-/** @brief Convert the stored entries in descending CSR order. */
+/**
+ * @brief Extracts the real components of a sparse complex matrix.
+ *
+ * @tparam Count Number of occupied CSR slots, visited from last to first.
+ */
 template <std::size_t Count> struct Shared {
+  /**
+   * @brief Writes the real component of each stored complex value into the
+   * matching real-valued CSR slot.
+   *
+   * @tparam From Type of the source sparse matrix.
+   * @tparam To Type of the output sparse matrix with matching CSR storage.
+   * @param a Input matrix supplying the stored values.
+   * @param out Destination matrix with the same sparsity pattern.
+   */
   template <typename From, typename To>
   static void compute(const From &a, To &out) {
     IndexRange::apply<Count>([&](std::size_t k) {
@@ -2483,8 +2537,21 @@ get_real_matrix_from_complex_matrix(
 /* Get Imag Matrix from Complex Matrix */
 namespace GetImagSparseMatrixFromComplex {
 
-/** @brief Convert the stored entries in descending CSR order. */
+/**
+ * @brief Extracts the imaginary components of a sparse complex matrix.
+ *
+ * @tparam Count Number of occupied CSR slots, visited from last to first.
+ */
 template <std::size_t Count> struct Shared {
+  /**
+   * @brief Writes the imaginary component of each stored complex value into the
+   * matching real-valued CSR slot.
+   *
+   * @tparam From Type of the source sparse matrix.
+   * @tparam To Type of the output sparse matrix with matching CSR storage.
+   * @param a Input matrix supplying the stored values.
+   * @param out Destination matrix with the same sparsity pattern.
+   */
   template <typename From, typename To>
   static void compute(const From &a, To &out) {
     IndexRange::apply<Count>([&](std::size_t k) {

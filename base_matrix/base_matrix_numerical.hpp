@@ -291,9 +291,24 @@ template <typename T, std::size_t N> struct SquaredSumLoop<T, N, N> {
   }
 };
 
-/** @brief Scans the active prefix in storage order using bounded packs. */
+/**
+ * @brief Computes the scale and the scaled sum of squares for a vector norm.
+ *
+ * Only the leading active entries participate in each pass.
+ *
+ * @tparam T Real or complex element type.
+ * @tparam N Vector capacity.
+ */
 template <typename T, std::size_t N> struct SharedNorm {
   using Real = typename Scalar<T>::Real;
+  /**
+   * @brief Updates the largest absolute component in the active prefix.
+   *
+   * @param value Input vector.
+   * @param active Number of leading entries to inspect.
+   * @param result Running maximum of absolute real and, for a complex vector,
+   * imaginary components.
+   */
   static void compute(const Vector<T, N> &value, std::size_t active,
                       Real &result) {
     IndexRange::apply<N>([&](std::size_t i) {
@@ -304,6 +319,15 @@ template <typename T, std::size_t N> struct SharedNorm {
       }
     });
   }
+  /**
+   * @brief Accumulates squared magnitudes after dividing each active entry by
+   * the scale.
+   *
+   * @param value Input vector.
+   * @param active Number of leading entries to inspect.
+   * @param divide_by_scale Prepared division by the component scale.
+   * @param sum Running sum of scaled squared magnitudes.
+   */
   static void compute(const Vector<T, N> &value, std::size_t active,
                       const Detail::RepeatedDivision<Real> &divide_by_scale,
                       Real &sum) {

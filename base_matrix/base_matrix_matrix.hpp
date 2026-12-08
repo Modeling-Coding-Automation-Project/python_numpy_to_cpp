@@ -201,8 +201,17 @@ public:
     }
   };
 
-  /** @brief Shared index-pack implementation for large storage. */
+  /**
+   * @brief Initializes the diagonal of a dense identity matrix.
+   */
   struct SharedIdentity {
+    /**
+     * @brief Writes one to each diagonal entry.
+     *
+     * @tparam U Element type.
+     * @tparam P Number of rows and columns.
+     * @param identity Zero-initialized matrix whose diagonal is to be set.
+     */
     template <typename U, std::size_t P>
     static void compute(Matrix<U, P, P> &identity) {
       IndexRange::apply<P>(
@@ -327,8 +336,20 @@ public:
     }
   };
 
-  /** @brief Shared index-pack implementation for large storage. */
+  /**
+   * @brief Fills dense matrices using bounded index packs.
+   */
   struct SharedFull {
+    /**
+     * @brief Assigns the same value at every coordinate, visiting rows and
+     * columns in descending order.
+     *
+     * @tparam U Element type.
+     * @tparam O Number of output rows.
+     * @tparam P Number of output columns.
+     * @param Full Matrix to fill.
+     * @param value Value assigned to each stored element.
+     */
     template <typename U, std::size_t O, std::size_t P>
     static void compute(Matrix<U, O, P> &Full, const U &value) {
       IndexRange::apply_matrix_reverse<O, P>(
@@ -756,8 +777,22 @@ template <typename T, std::size_t M, std::size_t N> struct Core<T, M, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Swaps two rows in column-major storage.
+ */
 struct Shared {
+  /**
+   * @brief Exchanges the two entries in each column, starting at the last
+   * column.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam M Number of rows.
+   * @tparam N Number of columns.
+   * @param row_1 Index of the first row.
+   * @param row_2 Index of the second row.
+   * @param mat Matrix whose rows are exchanged in place.
+   * @param temp Scratch value holding one element during each exchange.
+   */
   template <typename T, std::size_t M, std::size_t N>
   static void compute(std::size_t row_1, std::size_t row_2,
                       Matrix<T, M, N> &mat, T temp) {
@@ -909,8 +944,19 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Computes the trace of a square dense matrix.
+ */
 struct Shared {
+  /**
+   * @brief Sums the main diagonal in increasing index order.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam M Number of rows of the square matrix.
+   * @tparam N Number of diagonal entries, equal to M.
+   * @param mat Input matrix.
+   * @return Sum of the diagonal entries in the matrix element type.
+   */
   template <typename T, std::size_t M, std::size_t N>
   static T compute(const Matrix<T, M, N> &mat) {
     return IndexRange::sum_products<T, N>(
@@ -1605,8 +1651,20 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Scales each element of a dense matrix by a left scalar operand.
+ */
 struct Shared {
+  /**
+   * @brief Stores the product of the scalar and each matrix entry.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam M Number of rows.
+   * @tparam N Number of columns.
+   * @param scalar Scalar operand applied to each element.
+   * @param mat Input matrix.
+   * @param result Destination for the computed values.
+   */
   template <typename T, std::size_t M, std::size_t N>
   static void compute(const T &scalar, const Matrix<T, M, N> &mat,
                       Matrix<T, M, N> &result) {
@@ -1793,8 +1851,21 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Computes a dense matrix times a vector, one row at a time.
+ */
 struct Shared {
+  /**
+   * @brief Forms each output from the inner product of a matrix row and the
+   * input vector.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam M Number of rows.
+   * @tparam N Number of columns.
+   * @param mat Input matrix.
+   * @param vec Input vector.
+   * @param result Vector of M row products.
+   */
   template <typename T, std::size_t M, std::size_t N>
   static void compute(const Matrix<T, M, N> &mat, const Vector<T, N> &vec,
                       Vector<T, M> &result) {
@@ -1968,8 +2039,20 @@ template <typename T, std::size_t L, std::size_t N> struct Row<T, L, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Forms the outer product of a vector and a one-row matrix.
+ */
 struct Shared {
+  /**
+   * @brief Multiplies each vector entry by every element in the input row.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam L Length of the input vector.
+   * @tparam N Number of columns.
+   * @param vec Input vector.
+   * @param mat One-row matrix supplying the right factor.
+   * @param result Destination L-by-N outer product.
+   */
   template <typename T, std::size_t L, std::size_t N>
   static void compute(const Vector<T, L> &vec, const Matrix<T, 1, N> &mat,
                       Matrix<T, L, N> &result) {
@@ -2141,8 +2224,21 @@ template <typename T, std::size_t M, std::size_t N> struct Row<T, M, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Multiplies a ColVector on the left by a dense matrix.
+ */
 struct Shared {
+  /**
+   * @brief Computes one inner product with the input vector for each matrix
+   * column.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam M Number of rows.
+   * @tparam N Number of columns.
+   * @param vec Vector of M left-hand coefficients.
+   * @param mat Input matrix.
+   * @param result Destination ColVector of length N.
+   */
   template <typename T, std::size_t M, std::size_t N>
   static void compute(const ColVector<T, M> &vec, const Matrix<T, M, N> &mat,
                       ColVector<T, N> &result) {
@@ -2577,8 +2673,20 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Transposes dense storage by exchanging row and column coordinates.
+ */
 struct Shared {
+  /**
+   * @brief Copies each source element to the corresponding transposed
+   * coordinate.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam M Number of rows.
+   * @tparam N Number of columns.
+   * @param A Input M-by-N matrix.
+   * @param result Destination N-by-M matrix.
+   */
   template <typename T, std::size_t M, std::size_t N>
   static void compute(const Matrix<T, M, N> &A, Matrix<T, N, M> &result) {
     IndexRange::apply_matrix_reverse<M, N>(
@@ -2836,8 +2944,22 @@ struct Column<T, M, K, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Multiplies an upper triangular left factor by a dense right factor.
+ */
 struct Shared {
+  /**
+   * @brief Starts each row product at its diagonal and sums the remaining terms
+   * in increasing column order.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam M Number of result rows.
+   * @tparam K Number of terms in each inner product.
+   * @tparam N Number of result columns.
+   * @param A Upper triangular left matrix.
+   * @param B Right matrix operand.
+   * @param result Destination for the computed values.
+   */
   template <typename T, std::size_t M, std::size_t K, std::size_t N>
   static void compute(const Matrix<T, M, K> &A, const Matrix<T, K, N> &B,
                       Matrix<T, M, N> &result) {
@@ -3089,8 +3211,22 @@ struct Column<T, M, K, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Computes a dense transpose product directly from pairs of columns.
+ */
 struct Shared {
+  /**
+   * @brief Evaluates A transposed times B, accumulating each pair of columns
+   * over their shared rows.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam M Number of columns of A.
+   * @tparam K Number of rows shared by both inputs.
+   * @tparam N Number of columns of B.
+   * @param A Left matrix operand.
+   * @param B Right matrix operand.
+   * @param result Destination for the computed values.
+   */
   template <typename T, std::size_t M, std::size_t K, std::size_t N>
   static void compute(const Matrix<T, K, M> &A, const Matrix<T, K, N> &B,
                       Matrix<T, M, N> &result) {
@@ -3269,8 +3405,21 @@ template <typename T, std::size_t M, std::size_t N> struct Row<T, M, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Multiplies a transposed dense matrix by a vector.
+ */
 struct Shared {
+  /**
+   * @brief Takes the inner product of each original column with the input
+   * vector.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam M Number of rows.
+   * @tparam N Number of columns.
+   * @param mat Input matrix.
+   * @param vec Vector of M coefficients.
+   * @param result Destination vector of length N.
+   */
   template <typename T, std::size_t M, std::size_t N>
   static void compute(const Matrix<T, M, N> &mat, const Vector<T, M> &vec,
                       Vector<T, N> &result) {
@@ -3512,8 +3661,22 @@ struct Column<T, M, K, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Computes a dense transpose product directly from pairs of rows.
+ */
 struct Shared {
+  /**
+   * @brief Evaluates A times B transposed by taking inner products of the input
+   * rows.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam M Number of rows of A.
+   * @tparam K Number of columns shared by both inputs.
+   * @tparam N Number of rows of B.
+   * @param A Left matrix operand.
+   * @param B Right matrix operand.
+   * @param result Destination for the computed values.
+   */
   template <typename T, std::size_t M, std::size_t K, std::size_t N>
   static void compute(const Matrix<T, M, K> &A, const Matrix<T, N, K> &B,
                       Matrix<T, M, N> &result) {
@@ -3696,8 +3859,20 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Copies real matrix entries into complex storage.
+ */
 struct Shared {
+  /**
+   * @brief Writes source values into the real components of the corresponding
+   * destination entries.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam M Number of rows.
+   * @tparam N Number of columns.
+   * @param From_matrix Source matrix with real-valued entries.
+   * @param To_matrix Complex destination whose real components are assigned.
+   */
   template <typename T, std::size_t M, std::size_t N>
   static void compute(const Matrix<T, M, N> &From_matrix,
                       Matrix<Complex<T>, M, N> &To_matrix) {
@@ -3868,8 +4043,20 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Extracts the real component of each complex matrix entry.
+ */
 struct Shared {
+  /**
+   * @brief Stores the real components in the corresponding entries of the
+   * real-valued output.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam M Number of rows.
+   * @tparam N Number of columns.
+   * @param From_matrix Complex input matrix.
+   * @param To_matrix Real-valued destination for the extracted components.
+   */
   template <typename T, std::size_t M, std::size_t N>
   static void compute(const Matrix<Complex<T>, M, N> &From_matrix,
                       Matrix<T, M, N> &To_matrix) {
@@ -4043,8 +4230,20 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
   }
 };
 
-/** @brief Uses short index packs for large fixed shapes. */
+/**
+ * @brief Extracts the imag component of each complex matrix entry.
+ */
 struct Shared {
+  /**
+   * @brief Stores the imag components in the corresponding entries of the
+   * real-valued output.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam M Number of rows.
+   * @tparam N Number of columns.
+   * @param From_matrix Complex input matrix.
+   * @param To_matrix Real-valued destination for the extracted components.
+   */
   template <typename T, std::size_t M, std::size_t N>
   static void compute(const Matrix<Complex<T>, M, N> &From_matrix,
                       Matrix<T, M, N> &To_matrix) {

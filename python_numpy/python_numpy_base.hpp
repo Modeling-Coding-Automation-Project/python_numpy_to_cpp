@@ -55,7 +55,19 @@ template <typename C, typename T, std::size_t M, std::size_t N = 1,
 class Matrix;
 
 namespace SparseResultOperation {
-/** @brief Keep the explicit loop and conventional operator configurations. */
+/**
+ * @brief Selects direct writes into the result storage for large matrix
+ * operations.
+ *
+ * A dimension of at least 256 selects this path for pack-enabled scalars. The
+ * explicit-loop and conventional template configurations use the base matrix
+ * operators.
+ *
+ * @tparam T Element type used to select the arithmetic implementation.
+ * @tparam M First dimension of the operation.
+ * @tparam N Second dimension of the operation.
+ * @tparam K Optional third dimension of a matrix product.
+ */
 template <typename T, std::size_t M, std::size_t N, std::size_t K = 1>
 #ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 using Share = std::false_type;
@@ -65,20 +77,53 @@ using Share =
                                      (M >= 256 || N >= 256 || K >= 256)>;
 #endif
 
-/** @brief Reuse the wrapper's known output pattern instead of rebuilding it
- * from raw CSR. */
+/**
+ * @brief Multiplies two sparse matrices into the prescribed output pattern.
+ *
+ * The numeric kernel writes directly into the CSR storage owned by the result.
+ *
+ * @tparam Result Python sparse matrix wrapper with the output shape and
+ * sparsity pattern.
+ * @tparam A Type of the left operand.
+ * @tparam B Type of the right operand.
+ * @param a Left operand.
+ * @param b Right operand.
+ * @return Matrix product a * b.
+ */
 template <typename Result, typename A, typename B>
 inline Result multiply(const A &a, const B &b, std::true_type) {
   Result out;
   Base::Matrix::SparseMatrixMultiplySparse::compute(a, b, out.matrix);
   return out;
 }
+/**
+ * @brief Wraps the product returned by the base sparse matrix operator.
+ *
+ * @tparam Result Python sparse matrix wrapper with the output shape and
+ * sparsity pattern.
+ * @tparam A Type of the left operand.
+ * @tparam B Type of the right operand.
+ * @param a Left operand.
+ * @param b Right operand.
+ * @return Matrix product a * b.
+ */
 template <typename Result, typename A, typename B>
 inline Result multiply(const A &a, const B &b, std::false_type) {
   return Result(std::move(a * b));
 }
-/** @brief Accumulate both sparse operands into the known union of their
- * patterns. */
+/**
+ * @brief Adds two sparse matrices into their combined sparsity pattern.
+ *
+ * Each operand is accumulated into the initially zero result.
+ *
+ * @tparam Result Python sparse matrix wrapper with the output shape and
+ * sparsity pattern.
+ * @tparam A Type of the left operand.
+ * @tparam B Type of the right operand.
+ * @param a Left operand.
+ * @param b Right operand.
+ * @return Element-wise sum of a and b.
+ */
 template <typename Result, typename A, typename B>
 inline Result add(const A &a, const B &b, std::true_type) {
   Result out;
@@ -86,10 +131,35 @@ inline Result add(const A &a, const B &b, std::true_type) {
   Base::Matrix::SparseMatrixAddSparseMatrix::compute(b, out.matrix);
   return out;
 }
+/**
+ * @brief Wraps the sum returned by the base sparse matrix operator.
+ *
+ * @tparam Result Python sparse matrix wrapper with the output shape and
+ * sparsity pattern.
+ * @tparam A Type of the left operand.
+ * @tparam B Type of the right operand.
+ * @param a Left operand.
+ * @param b Right operand.
+ * @return Element-wise sum of a and b.
+ */
 template <typename Result, typename A, typename B>
 inline Result add(const A &a, const B &b, std::false_type) {
   return Result(a + b);
 }
+/**
+ * @brief Subtracts two sparse matrices into their combined sparsity pattern.
+ *
+ * The kernel adds the left operand to the initially zero result, then subtracts
+ * the right operand.
+ *
+ * @tparam Result Python sparse matrix wrapper with the output shape and
+ * sparsity pattern.
+ * @tparam A Type of the left operand.
+ * @tparam B Type of the right operand.
+ * @param a Left operand.
+ * @param b Right operand.
+ * @return Element-wise difference a - b.
+ */
 template <typename Result, typename A, typename B>
 inline Result subtract(const A &a, const B &b, std::true_type) {
   Result out;
@@ -97,10 +167,37 @@ inline Result subtract(const A &a, const B &b, std::true_type) {
   Base::Matrix::SparseMatrixSubSparseMatrix::compute(b, out.matrix);
   return out;
 }
+/**
+ * @brief Wraps the difference returned by the base sparse matrix operator.
+ *
+ * @tparam Result Python sparse matrix wrapper with the output shape and
+ * sparsity pattern.
+ * @tparam A Type of the left operand.
+ * @tparam B Type of the right operand.
+ * @param a Left operand.
+ * @param b Right operand.
+ * @return Element-wise difference a - b.
+ */
 template <typename Result, typename A, typename B>
 inline Result subtract(const A &a, const B &b, std::false_type) {
   return Result(a - b);
 }
+/**
+ * @brief Transposes stored CSR entries into a result with a known sparsity
+ * pattern.
+ *
+ * Each stored entry at (row, column) is written to (column, row). The source
+ * rows are visited in descending order.
+ *
+ * @tparam Result Python matrix wrapper with the transposed pattern.
+ * @tparam T Matrix element type.
+ * @tparam M Number of matrix rows.
+ * @tparam N Number of matrix columns.
+ * @tparam I Type containing the CSR column indices.
+ * @tparam P Type containing the CSR row offsets.
+ * @param a Sparse source matrix.
+ * @return Transpose of a.
+ */
 template <typename Result, typename T, std::size_t M, std::size_t N, typename I,
           typename P>
 inline Result
@@ -116,6 +213,14 @@ transpose(const Base::Matrix::CompiledSparseMatrix<T, M, N, I, P> &a,
   });
   return out;
 }
+/**
+ * @brief Wraps the transpose returned by the base sparse matrix operation.
+ *
+ * @tparam Result Python matrix wrapper for the transposed result.
+ * @tparam A Type of the base sparse matrix.
+ * @param a Sparse source matrix.
+ * @return Transpose of a.
+ */
 template <typename Result, typename A>
 inline Result transpose(const A &a, std::false_type) {
   return Result(Base::Matrix::output_matrix_transpose(a));

@@ -136,7 +136,17 @@ struct Column<Out_Type, In_A_Type, In_B_Type, M, N, 0> {
   }
 };
 
-/** @brief Multiply corresponding cells in reverse row-major order. */
+/**
+ * @brief Multiplies corresponding entries using shared reverse row-major
+ * traversal.
+ *
+ * @tparam Out Output matrix type with room for every input coordinate.
+ * @tparam A Left matrix type.
+ * @tparam B Right matrix type.
+ * @param[out] out Destination for the element-wise products.
+ * @param a Left operand.
+ * @param b Right operand.
+ */
 template <class Out, class A, class B>
 inline void multiply(Out &out, const A &a, const B &b, std::true_type) {
   static_assert(Out::ROWS >= A::ROWS && Out::COLS >= A::COLS,
@@ -148,12 +158,33 @@ inline void multiply(Out &out, const A &a, const B &b, std::true_type) {
                                    MatrixTraversal::read(b, p.row, p.col));
       });
 }
+/**
+ * @brief Multiplies corresponding entries using the recursive coordinate
+ * templates.
+ *
+ * @tparam Out Output matrix type with room for every input coordinate.
+ * @tparam A Left matrix type.
+ * @tparam B Right matrix type.
+ * @param[out] out Destination for the element-wise products.
+ * @param a Left operand.
+ * @param b Right operand.
+ */
 template <class Out, class A, class B>
 inline void multiply(Out &out, const A &a, const B &b, std::false_type) {
   Column<Out, A, B, A::ROWS, A::COLS, A::ROWS - 1>::compute(out, a, b);
 }
 
-/** @brief Select the traversal after checking the operand shapes. */
+/**
+ * @brief Checks that both inputs have the same shape and computes their
+ * element-wise product.
+ *
+ * @tparam Out_Type Destination matrix type.
+ * @tparam In_A_Type First input matrix type.
+ * @tparam In_B_Type Second input matrix type.
+ * @param[out] Out Matrix receiving the products.
+ * @param A First operand.
+ * @param B Second operand.
+ */
 template <typename Out_Type, typename In_A_Type, typename In_B_Type>
 inline void compute(Out_Type &Out, const In_A_Type &A, const In_B_Type &B) {
   static_assert(In_A_Type::ROWS == In_B_Type::ROWS,
@@ -276,7 +307,21 @@ inline auto matrix_product(const A &a, const B &b, TransposeRight)
   return A_mul_BTranspose(a, b);
 }
 
-/** @brief Ordered dot product at one logical output coordinate. */
+/**
+ * @brief Computes one dot-product entry by traversing the contracted
+ * dimension.
+ *
+ * Shape determines the orientation of vector operands. A diagonal operand
+ * restricts the contraction to the one possible diagonal contribution.
+ *
+ * @tparam A Left matrix type.
+ * @tparam B Right matrix type.
+ * @param row Logical output row.
+ * @param col Logical output column.
+ * @param a Left operand.
+ * @param b Right operand.
+ * @return Sum of products in ascending inner-index order.
+ */
 template <class A, class B>
 inline typename A::Value_Complex_Type
 shared_dot(std::size_t row, std::size_t col, const A &a, const B &b) {
@@ -299,7 +344,14 @@ shared_dot(std::size_t row, std::size_t col, const A &a, const B &b) {
   return sum;
 }
 
-/** @brief Accumulates a single product coordinate in ascending index order. */
+/**
+ * @brief Accumulates a dot product at one compile-time output coordinate.
+ *
+ * @tparam Row Output row, or zero for a scalar result.
+ * @tparam Col Output column, or zero for a scalar result.
+ * @tparam A Left matrix type.
+ * @tparam B Right matrix type.
+ */
 template <std::size_t Row, std::size_t Col, typename A, typename B>
 struct Contraction {
   using T = typename A::Value_Complex_Type;
@@ -331,17 +383,33 @@ struct Contraction {
   }
 
   /**
-   * @brief Computes the complete contraction at this output coordinate.
+   * @brief Computes the contraction using shared inner-index traversal.
+   *
    * @param a Left operand.
    * @param b Right operand.
-   * @return Sum of the products, or zero for empty vectors.
+   * @return Dot product for (Row, Col), or zero for an empty contraction.
    */
   static T compute(const A &a, const B &b, std::true_type) {
     return shared_dot(Row, Col, a, b);
   }
+  /**
+   * @brief Selects the contraction traversal for this operand type and length.
+   *
+   * @param a Left operand.
+   * @param b Right operand.
+   * @return Dot product for (Row, Col), or zero for an empty contraction.
+   */
   static T compute(const A &a, const B &b) {
     return compute(a, b, MatrixTraversal::Share<A, B, COUNT>{});
   }
+  /**
+   * @brief Computes the contraction by expanding a template for each inner
+   * index.
+   *
+   * @param a Left operand.
+   * @param b Right operand.
+   * @return Dot product for (Row, Col), or zero for an empty contraction.
+   */
   static T compute(const A &a, const B &b, std::false_type) {
     T sum{};
     NumpyMathDetail::for_indices<COUNT, Contraction>(a, b, sum);
@@ -392,6 +460,14 @@ struct Product {
         result, Contraction<Row, Col, A, B>::compute(a, b));
   }
 
+  /**
+   * @brief Writes one dot-product entry at a known output position.
+   *
+   * @param p Logical row, column, and slot supplied by the traversal.
+   * @param[in,out] result Product matrix containing the target entry.
+   * @param a Left operand.
+   * @param b Right operand.
+   */
   static void apply(NumpyMathDetail::Position p, Result &result, const A &a,
                     const B &b) {
     NumpyMathDetail::write_stored(result, p, shared_dot(p.row, p.col, a, b));
@@ -492,12 +568,34 @@ struct Accumulate {
   }
 };
 
+/**
+ * @brief Accumulates the element-wise products using compile-time coordinates.
+ *
+ * Visits logical coordinates from the last row and column back to the first,
+ * including implicit zeros.
+ *
+ * @tparam T Accumulator type taken from the left operand.
+ * @tparam A Left matrix type.
+ * @tparam B Right matrix type.
+ * @param[in,out] sum Running inner product.
+ * @param a Left operand.
+ * @param b Right operand.
+ */
 template <class T, class A, class B>
 inline void accumulate(T &sum, const A &a, const B &b, std::false_type) {
   NumpyMathDetail::for_indices<A::ROWS * A::COLS, Accumulate>(sum, a, b);
 }
-/** @brief Add a product in its promoted type and convert back to the left
- * element type. */
+/**
+ * @brief Adds one product using the operands' arithmetic promotion.
+ *
+ * @tparam T Accumulator type taken from the left operand.
+ * @tparam A Left matrix type.
+ * @tparam B Right matrix type.
+ * @param[in,out] sum Running sum converted back to T after the addition.
+ * @param a Left operand.
+ * @param b Right operand.
+ * @param p Coordinate of the two factors.
+ */
 template <class T, class A, class B>
 inline void add_entry(T &sum, const A &a, const B &b,
                       NumpyMathDetail::Position p) {
@@ -508,13 +606,38 @@ inline void add_entry(T &sum, const A &a, const B &b,
                                               static_cast<Product>(y));
   sum = static_cast<T>(NumpyMathDetail::add(static_cast<Product>(sum), term));
 }
-/** @brief Retain the boolean reduction's short-circuit evaluation. */
+/**
+ * @brief Tests whether the two operands are both nonzero at the selected
+ * coordinate.
+ *
+ * A true running result suppresses further element reads.
+ *
+ * @tparam A Left matrix type.
+ * @tparam B Right matrix type.
+ * @param[in,out] sum True once a matching pair has been found.
+ * @param a Left operand.
+ * @param b Right operand.
+ * @param p Coordinate at which to test both operands.
+ */
 template <class A, class B>
 inline void add_entry(bool &sum, const A &a, const B &b,
                       NumpyMathDetail::Position p) {
   sum = sum || (static_cast<bool>(MatrixTraversal::read(a, p.row, p.col)) &&
                 static_cast<bool>(MatrixTraversal::read(b, p.row, p.col)));
 }
+/**
+ * @brief Accumulates the element-wise products using shared index traversal.
+ *
+ * Visits logical coordinates from the last row and column back to the first,
+ * including implicit zeros.
+ *
+ * @tparam T Accumulator type taken from the left operand.
+ * @tparam A Left matrix type.
+ * @tparam B Right matrix type.
+ * @param[in,out] sum Running inner product.
+ * @param a Left operand.
+ * @param b Right operand.
+ */
 template <class T, class A, class B>
 inline void accumulate(T &sum, const A &a, const B &b, std::true_type) {
   NumpyMathDetail::stored_positions<true>(
@@ -553,8 +676,21 @@ inline auto inner_product(const A &a, const B &b) -> typename A::Value_Type {
 /* Get */
 namespace GetDenseMatrixOperation {
 
-/** @brief Copy one matrix column in descending row order. */
+/**
+ * @brief Extracts one logical matrix column using shared row traversal.
+ *
+ * @tparam COL Zero-based source column index.
+ */
 template <std::size_t COL> struct SharedGetRow {
+  /**
+   * @brief Copies the source column into the destination vector in descending
+   * row order.
+   *
+   * @tparam A Input matrix type.
+   * @tparam Y Destination column-vector type.
+   * @param a Matrix supplying column COL.
+   * @param[out] y Vector receiving the entries in its first column.
+   */
   template <typename A, typename Y> static void compute(const A &a, Y &y) {
     static_assert(COL < A::COLS, "Column index out of range");
     Base::Matrix::IndexRange::apply<A::ROWS>([&](std::size_t k) {
@@ -929,8 +1065,21 @@ inline auto get_row(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 /* Set */
 namespace SetMatrixOperation {
 
-/** @brief Set one matrix column in descending row order. */
+/**
+ * @brief Assigns a logical matrix column using shared row traversal.
+ *
+ * @tparam COL Zero-based destination column index.
+ */
 template <std::size_t COL> struct SharedSetRow {
+  /**
+   * @brief Copies the first column of a vector into the selected matrix
+   * column.
+   *
+   * @tparam A Destination matrix type.
+   * @tparam V Source vector type with at least A::ROWS entries.
+   * @param[in,out] a Matrix receiving the values in column COL.
+   * @param v Vector supplying its first column.
+   */
   template <typename A, typename V> static void compute(A &a, const V &v) {
     static_assert(COL < A::COLS && A::ROWS <= V::ROWS && V::COLS > 0,
                   "Column copy out of range");
@@ -1338,16 +1487,50 @@ struct GenerateTileTypes<M, N, 0, MATRIX_Type, Args...> {
   using type = ConcatenateBlock_Type<M, N, Args...>;
 };
 
-/** @brief Repeated tiles use one source shape instead of a tuple with M*N
- * copies. */
+/**
+ * @brief Describes one output row of a horizontally repeated availability
+ * pattern.
+ *
+ * @tparam Mask Availability pattern of one source tile.
+ * @tparam Row Row index within the source pattern.
+ * @tparam Cols Pack of zero-based output column indices.
+ */
 template <typename Mask, std::size_t Row, typename Cols> struct TileRow;
+/**
+ * @brief Builds the availability flags for one row across all horizontal
+ * repeats.
+ *
+ * Column C refers to column C modulo the source width.
+ *
+ * @tparam Mask Availability pattern of one source tile.
+ * @tparam Row Row index within the source pattern.
+ * @tparam C Zero-based output column indices.
+ */
 template <typename Mask, std::size_t Row, std::size_t... C>
 struct TileRow<
     Mask, Row,
     Base::Matrix::TemplatesOperation::SparseDetail::IndexPack<C...>> {
   using type = ColumnAvailable<Mask::lists[Row][C % Mask::row_size]...>;
 };
+/**
+ * @brief Describes the availability pattern of a rectangular grid of identical
+ * tiles.
+ *
+ * @tparam Mask Availability pattern of one source tile.
+ * @tparam Cols Pack of zero-based output column indices.
+ * @tparam Rows Pack of zero-based output row indices.
+ */
 template <typename Mask, typename Cols, typename Rows> struct TileMask;
+/**
+ * @brief Expands the source row pattern across the full tiled result.
+ *
+ * Each output row selects a source row modulo the tile height. TileRow expands
+ * it to the result width.
+ *
+ * @tparam Mask Availability pattern of one source tile.
+ * @tparam Cols Pack of zero-based output column indices.
+ * @tparam R Zero-based output row indices.
+ */
 template <typename Mask, typename Cols, std::size_t... R>
 struct TileMask<
     Mask, Cols,
@@ -1356,6 +1539,18 @@ struct TileMask<
       typename TileRow<Mask, R % Mask::number_of_rows, Cols>::type...>;
 };
 
+/**
+ * @brief Defines the sparse matrix type produced by repeating a structured
+ * tile.
+ *
+ * The resulting pattern repeats the source availability flags in both
+ * dimensions. The element type is inherited from the source.
+ *
+ * @tparam M Number of vertical repetitions.
+ * @tparam N Number of horizontal repetitions.
+ * @tparam A Source matrix type.
+ * @tparam Storage Storage tag used to select the dense specialization.
+ */
 template <std::size_t M, std::size_t N, typename A,
           typename Storage = typename A::Matrix_Type>
 struct RepeatedTile {
@@ -1369,12 +1564,29 @@ struct RepeatedTile {
       typename TileMask<typename A::SparseAvailable_Type, Columns, Rows>::type;
   using type = SparseMatrix_Type<typename A::Value_Complex_Type, Mask>;
 };
+/**
+ * @brief Defines the dense matrix type produced by tiling a dense source.
+ *
+ * Its shape is (M * A::ROWS, N * A::COLS).
+ *
+ * @tparam M Number of vertical repetitions.
+ * @tparam N Number of horizontal repetitions.
+ * @tparam A Source matrix type.
+ */
 template <std::size_t M, std::size_t N, typename A>
 struct RepeatedTile<M, N, A, DefDense> {
   using type = DenseMatrix_Type<typename A::Value_Complex_Type, M * A::ROWS,
                                 N * A::COLS>;
 };
 
+/**
+ * @brief Selects shared coordinate traversal for a large grid of indexable
+ * tiles.
+ *
+ * @tparam M Number of vertical repetitions.
+ * @tparam N Number of horizontal repetitions.
+ * @tparam A Source matrix type.
+ */
 template <std::size_t M, std::size_t N, typename A>
 using SharedTile =
     std::integral_constant<bool, MatrixTraversal::SupportsAccess<A>::value &&
@@ -1384,15 +1596,15 @@ using SharedTile =
 } // namespace TileOperation
 
 /**
- * @brief Type alias for a tile type with specified dimensions and matrix type.
+ * @brief Matrix type formed by repeating an input matrix in a rectangular
+ * grid.
  *
- * This type alias defines a tile type based on the specified M, N, and
- * MATRIX_Type. It uses the TileOperation::GenerateTileTypes to generate the
- * appropriate tile type.
+ * Large grids with indexed access use RepeatedTile. The coordinate
+ * implementation derives the result type from the repeated block types.
  *
- * @tparam M The number of rows in the tile.
- * @tparam N The number of columns in the tile.
- * @tparam MATRIX_Type The type of the matrix used in the tile.
+ * @tparam M Number of vertical repetitions.
+ * @tparam N Number of horizontal repetitions.
+ * @tparam MATRIX_Type Source matrix type.
  */
 template <std::size_t M, std::size_t N, typename MATRIX_Type>
 using Tile_Type = typename std::conditional<
@@ -1505,11 +1717,37 @@ inline void calculate(Tile_Type<M, N, MATRIX_Type> &Concatenated,
       Concatenated, (static_cast<void>(Indices), matrix)...);
 }
 
+/**
+ * @brief Fills a tiled matrix using the block-concatenation implementation.
+ *
+ * The index sequence supplies one source block for each of the M * N tile
+ * positions.
+ *
+ * @tparam M Number of vertical repetitions.
+ * @tparam N Number of horizontal repetitions.
+ * @tparam Out Tiled output matrix type.
+ * @tparam A Source matrix type.
+ * @param[out] out Destination for all tile copies.
+ * @param a Matrix to repeat.
+ */
 template <std::size_t M, std::size_t N, typename Out, typename A>
 inline void update(Out &out, const A &a, std::false_type) {
   calculate<M, N>(out, a, make_index_sequence_for_tile<M * N>{});
 }
 
+/**
+ * @brief Fills a tiled matrix by mapping output coordinates to the source
+ * tile.
+ *
+ * Row and column indices wrap at the source height and width respectively.
+ *
+ * @tparam M Number of vertical repetitions.
+ * @tparam N Number of horizontal repetitions.
+ * @tparam Out Tiled output matrix type.
+ * @tparam A Source matrix type.
+ * @param[out] out Destination for all tile copies.
+ * @param a Matrix to repeat.
+ */
 template <std::size_t M, std::size_t N, typename Out, typename A>
 inline void update(Out &out, const A &a, std::true_type) {
   Base::Matrix::IndexRange::apply<Out::ROWS>([&](std::size_t i) {
@@ -1571,9 +1809,20 @@ inline auto concatenate_tile(const MATRIX_Type &matrix)
 
 namespace ReshapeOperation {
 
-/** @brief Traverse the original column-major linear indices in reverse order.
+/**
+ * @brief Reshapes a matrix while preserving its column-major linear index.
+ *
+ * Source positions are visited from the last column and row back to the first.
  */
 struct SharedReshape {
+  /**
+   * @brief Copies each source entry to its position in the reshaped output.
+   *
+   * @tparam To Destination matrix type.
+   * @tparam From Input matrix type with the same number of entries.
+   * @param[out] out Destination with the requested shape.
+   * @param in Matrix whose entries are read in column-major order.
+   */
   template <typename To, typename From>
   static void substitute(To &out, const From &in) {
     Base::Matrix::IndexRange::apply_matrix_reverse<From::COLS, From::ROWS>(
@@ -2193,15 +2442,41 @@ template <typename Matrix_Type> struct Normalizer<Matrix_Type, std::true_type> {
   }
 };
 
+/**
+ * @brief Squares a real-valued entry for the norm reduction.
+ *
+ * @tparam T Type of the entry.
+ * @param value Entry to square.
+ * @return Product of value with itself.
+ */
 template <class T>
 inline auto squared_value(const T &value) -> decltype(value * value) {
   return value * value;
 }
+/**
+ * @brief Computes the squared magnitude of a complex entry for the norm
+ * reduction.
+ *
+ * @tparam T Type of the real and imaginary components.
+ * @param value Complex entry.
+ * @return Sum of the squared real and imaginary components.
+ */
 template <class T>
 inline auto squared_value(const Complex<T> &value)
     -> decltype(value.real * value.real + value.imag * value.imag) {
   return value.real * value.real + value.imag * value.imag;
 }
+/**
+ * @brief Computes the Frobenius norm from the entries present in storage.
+ *
+ * The reduction visits stored positions in reverse order. Implicit zeros make
+ * no contribution.
+ *
+ * @tparam A Input matrix type.
+ * @tparam ComplexTag Tag indicating whether the element type is complex.
+ * @param a Matrix whose norm is requested.
+ * @return Square root of the sum of squared magnitudes.
+ */
 template <class A, class ComplexTag>
 inline typename A::Value_Type norm(const A &a, ComplexTag, std::true_type) {
   typename A::Value_Type sum = static_cast<typename A::Value_Type>(0);
@@ -2211,6 +2486,14 @@ inline typename A::Value_Type norm(const A &a, ComplexTag, std::true_type) {
       });
   return PythonMath::sqrt(sum);
 }
+/**
+ * @brief Computes the Frobenius norm using coordinate templates.
+ *
+ * @tparam A Input matrix type.
+ * @tparam ComplexTag Tag indicating whether the element type is complex.
+ * @param a Matrix whose norm is requested.
+ * @return Norm returned by the Normalizer specialization for the element type.
+ */
 template <class A, class ComplexTag>
 inline typename A::Value_Type norm(const A &a, ComplexTag, std::false_type) {
   return Normalizer<A, ComplexTag>::norm(a);
@@ -2427,6 +2710,12 @@ template <typename Operand, std::size_t M, std::size_t N> struct Choice {
   static const Value &get(const Operand &operand) {
     return operand;
   }
+  /**
+   * @brief Broadcasts the scalar selection operand to the requested position.
+   *
+   * @param operand Scalar available at every output coordinate.
+   * @return Reference to the scalar operand.
+   */
   static const Value &get(const Operand &operand, NumpyMathDetail::Position) {
     return operand;
   }
@@ -2461,6 +2750,14 @@ struct Choice<Matrix<C, T, R, K, S>, M, N> {
   static Value get(const Input &operand) {
     return NumpyMathDetail::value_at<Row, Col>(operand);
   }
+  /**
+   * @brief Reads the matrix selection operand at the requested position.
+   *
+   * @param operand Matrix with the same shape as the condition.
+   * @param p Logical row, column, and slot supplied by the traversal.
+   * @return Element at the logical coordinates of p, including a structural
+   *     zero.
+   */
   static Value get(const Input &operand, NumpyMathDetail::Position p) {
     return MatrixTraversal::read(operand, p.row, p.col);
   }
@@ -2468,6 +2765,19 @@ struct Choice<Matrix<C, T, R, K, S>, M, N> {
 
 /** @brief Writes one selected value when visiting a dense result coordinate. */
 struct Select {
+  /**
+   * @brief Writes the operand selected by the condition at a logical position.
+   *
+   * @tparam Out Dense output matrix type.
+   * @tparam Condition Condition matrix type.
+   * @tparam X Scalar or matrix type for the true branch.
+   * @tparam Y Scalar or matrix type for the false branch.
+   * @param p Logical row, column, and slot supplied by the traversal.
+   * @param[in,out] out Matrix receiving the selected value.
+   * @param condition Matrix tested for a nonzero value at p.
+   * @param x Operand used when the condition is true.
+   * @param y Operand used when the condition is false.
+   */
   template <class Out, class Condition, class X, class Y>
   static void apply(NumpyMathDetail::Position p, Out &out,
                     const Condition &condition, const X &x, const Y &y) {
@@ -2625,6 +2935,15 @@ using Result =
 
 /** @brief Tests stored elements and records their nonzero coordinates. */
 struct Collect {
+  /**
+   * @brief Appends the coordinates of a stored entry if its value is nonzero.
+   *
+   * @tparam A Input matrix type.
+   * @param p Logical row, column, and slot supplied by the traversal.
+   * @param input Matrix containing the entry.
+   * @param[in,out] result Coordinate buffers and count of nonzero entries
+   *     found so far.
+   */
   template <class A>
   static void apply(NumpyMathDetail::Position p, const A &input,
                     Result<A> &result) {

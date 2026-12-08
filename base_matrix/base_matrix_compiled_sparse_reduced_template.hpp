@@ -40,22 +40,52 @@ namespace Base {
 namespace Matrix {
 
 namespace SparseRows {
-/** @brief Keep embedded MPC shapes on their measured fixed-offset kernels. */
+/**
+ * @brief Selects the shared CSR traversal when any matrix dimension reaches
+ * 256. Smaller products retain their fixed-offset kernels.
+ *
+ * @tparam M First matrix extent.
+ * @tparam N Second matrix extent.
+ * @tparam K Third matrix extent, or one for a two-dimensional traversal.
+ */
 template <std::size_t M, std::size_t N, std::size_t K = 1>
 struct UseShared
     : std::integral_constant<bool, (M >= 256 || N >= 256 || K >= 256)> {};
 
-/** @brief Obtain the column without reconstructing the row of a compact
- * triangular slot. */
+/**
+ * @brief Looks up the logical column of a stored entry using the layout of its
+ * row.
+ *
+ * @tparam I CSR column-index descriptor.
+ * @tparam P CSR row-pointer descriptor.
+ * @param row Zero-based logical row.
+ * @param slot Position in the stored CSR entries.
+ * @return The logical column at slot in row.
+ */
 template <class I, class P>
 constexpr std::size_t column(std::size_t row, std::size_t slot) {
   return IndexRange::SparseColumns<I, P>::at(row, slot, P::list[row]);
 }
 
-/** @brief Find the widest stored CSR row with logarithmic constexpr depth. */
+/**
+ * @brief Compares two unsigned sizes.
+ *
+ * @param a First size to compare.
+ * @param b Second size to compare.
+ * @return The larger input.
+ */
 constexpr std::size_t maximum(std::size_t a, std::size_t b) {
   return a < b ? b : a;
 }
+/**
+ * @brief Finds the largest number of stored entries in a range of CSR rows by
+ * bisecting the range.
+ *
+ * @tparam P CSR row-pointer descriptor.
+ * @param first First row in the interval.
+ * @param end One past the last row in the interval.
+ * @return The widest row length, or zero for an empty range.
+ */
 template <class P>
 constexpr std::size_t width(std::size_t first, std::size_t end) {
   return first == end ? 0
@@ -65,15 +95,33 @@ constexpr std::size_t width(std::size_t first, std::size_t end) {
                        width<P>(first + (end - first) / 2, end));
 }
 
-/** @brief Visit the actual slots in CSR order, reusing packs for every row. */
+/**
+ * @brief Calls the callback once per stored slot in a row, in increasing CSR
+ * order. The maximum row width bounds the shared pack expansion.
+ *
+ * @tparam P CSR row-pointer descriptor.
+ * @tparam Rows Number of rows described by the row pointers.
+ * @tparam F Callback type.
+ * @param row Zero-based logical row.
+ * @param f Callback accepting the absolute CSR slot.
+ */
 template <class P, std::size_t Rows, class F>
 inline void slots(std::size_t row, const F &f) {
   IndexRange::apply_span<width<P>(0, Rows)>(P::list[row],
                                             P::list[row + 1] - P::list[row], f);
 }
 
-/** @brief Combine cached per-row constant expressions without a matrix-wide
- * evaluation budget. */
+/**
+ * @brief Combines the compile-time results for a half-open interval of rows.
+ * The two halves are separate template instantiations so their results can be
+ * reused.
+ *
+ * @tparam Operation Reduction supplying rows(begin, end) and combine(left,
+ *                   right).
+ * @tparam Begin First row in the interval.
+ * @tparam End One past the final row in the interval.
+ * @tparam Leaf Whether the interval has at most one row.
+ */
 template <class Operation, std::size_t Begin, std::size_t End,
           bool Leaf = (End - Begin <= 1)>
 struct CachedRows
@@ -82,30 +130,81 @@ struct CachedRows
           Operation::combine(
               CachedRows<Operation, Begin, Begin + (End - Begin) / 2>::value,
               CachedRows<Operation, Begin + (End - Begin) / 2, End>::value)> {};
+/**
+ * @brief Evaluates the reduction directly when the interval contains at most
+ * one row.
+ *
+ * @tparam Operation Reduction supplying rows(begin, end) and combine(left,
+ *                   right).
+ * @tparam Begin First row in the interval.
+ * @tparam End One past the final row in the interval.
+ */
 template <class Operation, std::size_t Begin, std::size_t End>
 struct CachedRows<Operation, Begin, End, true>
     : std::integral_constant<std::size_t, Operation::rows(Begin, End)> {};
 
-/** @brief Combine the validity of separate CSR rows. */
+/**
+ * @brief Combines the validity checks from adjacent row ranges. An interval is
+ * valid when both halves pass.
+ */
 struct AllRows {
+  /**
+   * @brief Combines the validity flags of two row intervals.
+   *
+   * @param a Validity of the first interval.
+   * @param b Validity of the second interval.
+   * @return True if both intervals pass their checks.
+   */
   static constexpr bool combine(bool a, bool b) { return a && b; }
 };
-/** @brief Combine the largest distances from the matrix diagonal. */
+/**
+ * @brief Combines row ranges by keeping their largest measured distance from
+ * the diagonal.
+ */
 struct Widest {
+  /**
+   * @brief Merges the maximum distances found in two intervals.
+   *
+   * @param a Maximum from the first interval.
+   * @param b Maximum from the second interval.
+   * @return The greater of the two distances.
+   */
   static constexpr std::size_t combine(std::size_t a, std::size_t b) {
     return maximum(a, b);
   }
 };
 
-/** @brief Detect sorted output rows so multiple writes can share a slot search.
+/**
+ * @brief Tests whether each CSR row has nondecreasing column indices.
+ * Duplicate columns are permitted.
+ *
+ * @tparam I CSR column-index descriptor.
+ * @tparam P CSR row-pointer descriptor.
  */
 template <class I, class P> struct OrderedRows : AllRows {
+  /**
+   * @brief Checks column ordering inside a half-open interval of CSR slots.
+   *
+   * @param first First CSR slot in the interval.
+   * @param end One past the last CSR slot in the interval.
+   * @return True if the column indices are nondecreasing throughout the
+   * interval.
+   */
   static constexpr bool ascending(std::size_t first, std::size_t end) {
     return end - first < 2 || (I::list[first + (end - first) / 2 - 1] <=
                                    I::list[first + (end - first) / 2] &&
                                ascending(first, first + (end - first) / 2) &&
                                ascending(first + (end - first) / 2, end));
   }
+  /**
+   * @brief Tests the CSR rows in a half-open row range for nondecreasing
+   * column indices.
+   *
+   * @param first First row in the interval.
+   * @param end One past the last row in the interval.
+   * @return True if every row is ordered, including rows with zero or one
+   * entry.
+   */
   static constexpr bool rows(std::size_t first, std::size_t end) {
     return IndexRange::SparseColumns<I, P>::contiguous || first == end ||
            (end - first == 1 ? ascending(P::list[first], P::list[end])
@@ -114,15 +213,42 @@ template <class I, class P> struct OrderedRows : AllRows {
   }
 };
 
-/** @brief Restrict binary search to sorted rows wider than a leaf. */
+/**
+ * @brief Selects binary lookup if the widest row exceeds one pack leaf and
+ * the columns of every row are in nondecreasing order.
+ *
+ * @tparam I CSR column-index descriptor.
+ * @tparam P CSR row-pointer descriptor.
+ * @tparam Rows Number of rows described by the row pointers.
+ * @tparam Wide Whether the widest row exceeds one index-pack leaf.
+ */
 template <class I, class P, std::size_t Rows,
           bool Wide = (width<P>(0, Rows) > IndexRange::MAX_LEAF_SIZE)>
 struct BinarySearch : std::false_type {};
+/**
+ * @brief Checks row ordering once before enabling binary lookup on a wide CSR
+ * pattern.
+ *
+ * @tparam I CSR column-index descriptor.
+ * @tparam P CSR row-pointer descriptor.
+ * @tparam Rows Number of rows described by the row pointers.
+ */
 template <class I, class P, std::size_t Rows>
 struct BinarySearch<I, P, Rows, true> : CachedRows<OrderedRows<I, P>, 0, Rows> {
 };
 
-/** @brief Return the first index not less than col (or greater than col). */
+/**
+ * @brief Bisects a sorted span of column indices to find a lower or upper
+ * bound.
+ *
+ * @tparam I CSR column-index descriptor.
+ * @tparam Upper True to select the first value greater than the column, false
+ *               to include equality.
+ * @param first First CSR slot in the interval.
+ * @param end One past the last CSR slot in the interval.
+ * @param col Zero-based logical column.
+ * @return The first slot meeting the bound, or end when no such slot exists.
+ */
 template <class I, bool Upper>
 inline std::size_t bound(std::size_t first, std::size_t end, std::size_t col) {
   if (first == end)
@@ -133,10 +259,26 @@ inline std::size_t bound(std::size_t first, std::size_t end, std::size_t col) {
              : bound<I, Upper>(first, mid, col);
 }
 
-/** @brief Return the span of all slots for a column in a sorted row. */
+/**
+ * @brief Represents a half-open range of CSR slots matching one logical
+ * column. Equal endpoints denote an empty result.
+ */
 struct SlotSpan {
   std::size_t first, end;
 };
+/**
+ * @brief Finds the entire run of entries for a column in a sorted row.
+ * Consecutive column layouts allow direct indexing.
+ *
+ * @tparam I CSR column-index descriptor.
+ * @tparam P CSR row-pointer descriptor.
+ * @param row Zero-based logical row.
+ * @param first First CSR slot in the interval.
+ * @param end One past the last CSR slot in the interval.
+ * @param col Zero-based logical column.
+ * @return A half-open span including all duplicates, empty if the column is
+ * absent.
+ */
 template <class I, class P>
 inline SlotSpan match_sorted(std::size_t row, std::size_t first,
                              std::size_t end, std::size_t col) {
@@ -161,7 +303,17 @@ inline SlotSpan match_sorted(std::size_t row, std::size_t first,
   return {lo, bound<I, true>(lo, end, col)};
 }
 
-/** @brief Visit matches in their original order, including every repeated slot.
+/**
+ * @brief Visits all stored occurrences of a logical column in their original
+ * order. The row layout selects a bounded scan or a sorted lookup.
+ *
+ * @tparam I CSR column-index descriptor.
+ * @tparam P CSR row-pointer descriptor.
+ * @tparam Rows Number of rows described by the row pointers.
+ * @tparam F Callback type.
+ * @param row Zero-based logical row.
+ * @param col Zero-based logical column.
+ * @param f Callback accepting each matching absolute CSR slot.
  */
 template <class I, class P, std::size_t Rows, class F>
 inline void matching(std::size_t row, std::size_t col, const F &f) {
@@ -178,8 +330,22 @@ inline void matching(std::size_t row, std::size_t col, const F &f) {
   }
 }
 
-/** @brief Transform a stored value by reading its last match and writing every
- * duplicate. */
+/**
+ * @brief Applies a transformation to the last stored value at a coordinate and
+ * writes the result to every matching slot. For an absent coordinate the
+ * transformation receives zero and no slot is written.
+ *
+ * @tparam I CSR column-index descriptor.
+ * @tparam P CSR row-pointer descriptor.
+ * @tparam Rows Number of rows described by the row pointers.
+ * @tparam Storage Container of stored values in CSR order.
+ * @tparam Function Callable that maps the previous stored value to its
+ *                  replacement.
+ * @param values Stored values to read and update.
+ * @param row Zero-based logical row.
+ * @param col Zero-based logical column.
+ * @param transform Callable applied to the previous value.
+ */
 template <class I, class P, std::size_t Rows, class Storage, class Function>
 inline void update(Storage &values, std::size_t row, std::size_t col,
                    const Function &transform) {
@@ -209,8 +375,15 @@ inline void update(Storage &values, std::size_t row, std::size_t col,
   }
 }
 
-/** @brief Visit stored slots in descending row order, retaining CSR order
- * inside each row. */
+/**
+ * @brief Visits rows from last to first and invokes the callback on each row's
+ * stored slots in ascending order.
+ *
+ * @tparam P CSR row-pointer descriptor.
+ * @tparam Rows Number of rows described by the row pointers.
+ * @tparam F Callback type.
+ * @param f Callback accepting the logical row and the absolute CSR slot.
+ */
 template <class P, std::size_t Rows, class F> inline void entries(const F &f) {
   IndexRange::apply<Rows>([&](std::size_t n) {
     const auto i = Rows - 1 - n;
@@ -319,6 +492,14 @@ struct ColumnKernel<Indices, Pointers, M, IndexPack<Rows...>, Absolute> {
 // Raw-pointer kernels must retain Matrix::get's compile-time column bounds
 // check. Balanced constexpr recursion avoids per-element validation types and
 // keeps the evaluation depth small. Only indices in used row spans are checked.
+/**
+ * @brief Validates that the column index in each used CSR slot fits the bound
+ * before a matrix kernel accesses it.
+ *
+ * @tparam Indices CSR column-index descriptor.
+ * @tparam Pointers CSR row-pointer descriptor.
+ * @tparam Bound Exclusive upper bound for valid column indices.
+ */
 template <typename Indices, typename Pointers, std::size_t Bound>
 struct UsedIndexBounds : SparseRows::AllRows {
   /**
@@ -340,6 +521,22 @@ struct UsedIndexBounds : SparseRows::AllRows {
   }
 
   /**
+   * @brief Checks the CSR slice for one row. Consecutive columns can be
+   * checked using only the endpoints.
+   *
+   * @param r Zero-based logical row.
+   * @param first First CSR slot in the interval.
+   * @param end One past the last CSR slot in the interval.
+   * @return True when the slice and its column indices are in bounds.
+   */
+  static constexpr bool row(std::size_t r, std::size_t first, std::size_t end) {
+    return IndexRange::SparseColumns<Indices, Pointers>::contiguous
+               ? (first <= end && end <= Indices::size &&
+                  (first == end ||
+                   SparseRows::column<Indices, Pointers>(r, end - 1) < Bound))
+               : span(first, end);
+  }
+  /**
    * @brief Checks whether all row spans contain valid CSR column indices.
    *
    * @tparam Indices Type representing the CSR column indices.
@@ -349,13 +546,6 @@ struct UsedIndexBounds : SparseRows::AllRows {
    * @param[in] end Exclusive end row.
    * @return True if all indices in the specified rows are less than Bound.
    */
-  static constexpr bool row(std::size_t r, std::size_t first, std::size_t end) {
-    return IndexRange::SparseColumns<Indices, Pointers>::contiguous
-               ? (first <= end && end <= Indices::size &&
-                  (first == end ||
-                   SparseRows::column<Indices, Pointers>(r, end - 1) < Bound))
-               : span(first, end);
-  }
   static constexpr bool rows(std::size_t begin, std::size_t end) {
     return begin == end ? true
            : end - begin == 1
@@ -380,9 +570,26 @@ struct UseAbsoluteSlots
                     M <= MAX_ABSOLUTE_SLOT_WORK &&
                     Pointers::list[M] <= MAX_ABSOLUTE_SLOT_WORK - M> {};
 
-/** @brief Shares the sparse-by-dense dot product across large row and column
- * extents. */
+/**
+ * @brief Multiplies a compiled sparse matrix by a dense matrix using a common
+ * traversal of output coordinates.
+ *
+ * @tparam T Matrix element type.
+ */
 template <class T> struct SharedSparseDense {
+  /**
+   * @brief Computes each output dot product in stored CSR order and writes the
+   * accumulated value to the dense result.
+   *
+   * @tparam M Number of output rows.
+   * @tparam N Shared inner dimension of the product.
+   * @tparam K Number of columns in the result.
+   * @tparam I CSR column-index descriptor.
+   * @tparam P CSR row-pointer descriptor.
+   * @param a Input matrix in CSR storage.
+   * @param b Dense right operand.
+   * @param out Dense matrix receiving the product.
+   */
   template <std::size_t M, std::size_t N, std::size_t K, class I, class P>
   static void run(const CompiledSparseMatrix<T, M, N, I, P> &a,
                   const Matrix<T, N, K> &b, Matrix<T, M, K> &out) {
@@ -436,6 +643,21 @@ template <typename T> struct RunDispatch {
             0)...};
     static_cast<void>(sequenced);
   }
+  /**
+   * @brief Checks the used CSR columns in cached row ranges before multiplying
+   * the large sparse and dense operands.
+   *
+   * @tparam M Number of output rows.
+   * @tparam N Shared inner dimension of the product.
+   * @tparam K Number of columns in the result.
+   * @tparam I CSR column-index descriptor.
+   * @tparam P CSR row-pointer descriptor.
+   * @tparam Columns Pack of output column indices used by the dispatch
+   *                 interface.
+   * @param a Input matrix in CSR storage.
+   * @param b Dense right operand.
+   * @param out Dense matrix receiving the product.
+   */
   template <std::size_t M, std::size_t N, std::size_t K, class I, class P,
             class Columns>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
@@ -637,6 +859,17 @@ struct NegateRows<Pointers, M, IndexPack<Rows...>> {
   }
 };
 struct Negate {
+  /**
+   * @brief Negates stored values using the fixed row and slot packs.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param a Input matrix in CSR storage.
+   * @param y Sparse result with the same stored-entry layout.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
   static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
@@ -647,6 +880,18 @@ struct Negate {
         a.values.data(), y.values.data());
   }
 
+  /**
+   * @brief Negates each stored value during the shared CSR traversal,
+   * preserving the sparsity pattern.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param a Input matrix in CSR storage.
+   * @param y Sparse result with the same stored-entry layout.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
@@ -671,6 +916,19 @@ struct ScaleValues<IndexPack<Positions...>> {
   }
 };
 struct Scale {
+  /**
+   * @brief Multiplies stored values by the scalar using their compile-time
+   * slot indices.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param a Input matrix in CSR storage.
+   * @param scalar Factor applied to each stored value.
+   * @param y Sparse result with the same stored-entry layout.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
   static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
@@ -681,6 +939,19 @@ struct Scale {
         a.values.data(), scalar, y.values.data());
   }
 
+  /**
+   * @brief Uses a shared range of stored slots to multiply each sparse value
+   * by the scalar.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param a Input matrix in CSR storage.
+   * @param scalar Factor applied to each stored value.
+   * @param y Sparse result with the same stored-entry layout.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
@@ -760,6 +1031,18 @@ struct DenseRows<Operation, Indices, Pointers, M, IndexPack<Rows...>> {
   }
 };
 template <typename Operation> struct DenseUpdate {
+  /**
+   * @brief Applies the elementwise operation to the dense destination at the
+   * sparse input's fixed coordinates.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param a Sparse input defining the coordinates to visit.
+   * @param y Dense matrix updated in place at the stored coordinates.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
   static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
@@ -772,6 +1055,18 @@ template <typename Operation> struct DenseUpdate {
               typename MakeIndexPack<M>::type>::run(a.values.data(), y.data);
   }
 
+  /**
+   * @brief Updates the dense destination in descending row order, visiting
+   * each row's stored slots in ascending order.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param a Sparse input defining the coordinates to visit.
+   * @param y Dense matrix updated in place at the stored coordinates.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
@@ -789,6 +1084,18 @@ template <typename Operation> struct DenseUpdate {
   }
 };
 struct CopyDense {
+  /**
+   * @brief Copies values from a dense source to the stored coordinates of a
+   * sparse destination using fixed slots.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param a Sparse destination whose stored values are overwritten.
+   * @param b Dense matrix supplying the values.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
   static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
@@ -801,6 +1108,18 @@ struct CopyDense {
         a.values.data(), b.data);
   }
 
+  /**
+   * @brief Fills each stored slot of a sparse destination from the same
+   * coordinate of the dense source.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param a Sparse destination whose stored values are overwritten.
+   * @param b Dense matrix supplying the values.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
@@ -881,6 +1200,21 @@ struct UpdateRows<Operation, Indices, Pointers, OutputIndices, OutputPointers,
   }
 };
 template <typename Operation> struct SparseUpdate {
+  /**
+   * @brief Updates a sparse destination at the input's stored coordinates
+   * using fixed row and column mappings.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @tparam OutputIndices Destination CSR column-index descriptor.
+   * @tparam OutputPointers Destination CSR row-pointer descriptor.
+   * @param a Sparse input visited by descending row and ascending slot within
+   *          each row.
+   * @param y Sparse matrix updated at matching coordinates.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers, typename OutputIndices, typename OutputPointers>
   static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
@@ -894,6 +1228,21 @@ template <typename Operation> struct SparseUpdate {
                                                      y.values.data());
   }
 
+  /**
+   * @brief Applies the elementwise operation to the last destination value at
+   * each input coordinate and updates all destination duplicates.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @tparam OutputIndices Destination CSR column-index descriptor.
+   * @tparam OutputPointers Destination CSR row-pointer descriptor.
+   * @param a Sparse input visited by descending row and ascending slot within
+   *          each row.
+   * @param y Sparse matrix updated at matching coordinates.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers, typename OutputIndices, typename OutputPointers>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
@@ -974,6 +1323,19 @@ struct DiagonalRows<Indices, Pointers, M, IndexPack<Rows...>> {
   }
 };
 struct RightDiagonal {
+  /**
+   * @brief Scales each stored entry by the right-hand diagonal value at its
+   * column using fixed CSR slots.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param a Sparse left operand.
+   * @param b Right-hand diagonal matrix.
+   * @param y Sparse result with the input sparsity pattern.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
   static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
@@ -985,6 +1347,19 @@ struct RightDiagonal {
         a.values.data(), b.data.data(), y.values.data());
   }
 
+  /**
+   * @brief Multiplies stored entries by the right-hand diagonal while
+   * traversing the input's row spans.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param a Sparse left operand.
+   * @param b Right-hand diagonal matrix.
+   * @param y Sparse result with the input sparsity pattern.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
@@ -999,6 +1374,19 @@ struct RightDiagonal {
   }
 };
 struct LeftDiagonal {
+  /**
+   * @brief Scales each stored entry by the left-hand diagonal value at its row
+   * using fixed CSR slots.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param a Left-hand diagonal matrix.
+   * @param b Sparse right operand.
+   * @param y Sparse result with the input sparsity pattern.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
   static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
@@ -1010,6 +1398,19 @@ struct LeftDiagonal {
         a.data.data(), b.values.data(), y.values.data());
   }
 
+  /**
+   * @brief Multiplies each stored entry by the left-hand diagonal value for
+   * its row.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param a Left-hand diagonal matrix.
+   * @param b Sparse right operand.
+   * @param y Sparse result with the input sparsity pattern.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
@@ -1038,6 +1439,17 @@ struct SetDiagonalRows<Indices, Pointers, M, IndexPack<Rows...>> {
   }
 };
 struct SetDiagonal {
+  /**
+   * @brief Copies diagonal values into matching stored positions using fixed
+   * CSR coordinates.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Order of the square sparse matrix.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param y Sparse destination with writable diagonal entries.
+   * @param b Diagonal source matrix.
+   */
   template <typename T, std::size_t M, typename Indices, typename Pointers>
   static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
                                    SparseRows::UseShared<M, M>::value)>::type
@@ -1047,6 +1459,17 @@ struct SetDiagonal {
         y.values.data(), b.data.data());
   }
 
+  /**
+   * @brief Writes each diagonal value to all matching stored positions while
+   * preserving the off-diagonal entries.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Order of the square sparse matrix.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param y Sparse destination with writable diagonal entries.
+   * @param b Diagonal source matrix.
+   */
   template <typename T, std::size_t M, typename Indices, typename Pointers>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
                                  SparseRows::UseShared<M, M>::value>::type
@@ -1122,6 +1545,21 @@ struct TransposeDiagonalRows<Indices, Pointers, OutputIndices, OutputPointers,
   }
 };
 struct TransposeDiagonal {
+  /**
+   * @brief Accumulates the product of a transposed sparse matrix and a
+   * diagonal matrix into the output using fixed CSR coordinates.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @tparam OutputIndices Destination CSR column-index descriptor.
+   * @tparam OutputPointers Destination CSR row-pointer descriptor.
+   * @param a Diagonal factor.
+   * @param b Sparse factor whose transpose is used.
+   * @param y Sparse destination that accumulates the product.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers, typename OutputIndices, typename OutputPointers>
   static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
@@ -1138,6 +1576,21 @@ struct TransposeDiagonal {
                                                                     .data());
   }
 
+  /**
+   * @brief Accumulates each sparse entry times its row's diagonal value at the
+   * transposed coordinate, updating repeated output slots.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of rows in the sparse operand.
+   * @tparam N Number of columns in the sparse input.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @tparam OutputIndices Destination CSR column-index descriptor.
+   * @tparam OutputPointers Destination CSR row-pointer descriptor.
+   * @param a Diagonal factor.
+   * @param b Sparse factor whose transpose is used.
+   * @param y Sparse destination that accumulates the product.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers, typename OutputIndices, typename OutputPointers>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
@@ -1440,6 +1893,19 @@ struct SparseVector {
     static_cast<void>(sequenced);
   }
 
+  /**
+   * @brief Computes the sparse matrix-vector product by expanding the output
+   * row indices.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of output rows.
+   * @tparam N Shared inner dimension of the product.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param A Sparse matrix in CSR storage.
+   * @param b Input vector indexed by sparse columns.
+   * @param y Vector receiving one dot product per matrix row.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
   static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
@@ -1448,6 +1914,19 @@ struct SparseVector {
       const Vector<T, N> &b, Vector<T, M> &y) {
     rows(A, b, y, typename MakeIndexPack<M>::type{});
   }
+  /**
+   * @brief Computes one dot product per sparse row, accumulating its stored
+   * values in CSR order.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of output rows.
+   * @tparam N Shared inner dimension of the product.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param A Sparse matrix in CSR storage.
+   * @param b Input vector indexed by sparse columns.
+   * @param y Vector receiving one dot product per matrix row.
+   */
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
@@ -1480,6 +1959,19 @@ struct ColVectorSparse {
     static_cast<void>(sequenced);
   }
 
+  /**
+   * @brief Accumulates a vector-by-sparse product into the destination using
+   * compile-time row traversal.
+   *
+   * @tparam T Matrix element type.
+   * @tparam N Shared inner dimension of the product.
+   * @tparam K Number of columns in the result.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param a Vector indexed by sparse rows.
+   * @param B Sparse right operand.
+   * @param y Destination vector to which contributions are added.
+   */
   template <typename T, std::size_t N, std::size_t K, typename Indices,
             typename Pointers>
   static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
@@ -1489,6 +1981,19 @@ struct ColVectorSparse {
       ColVector<T, K> &y) {
     rows(a, B, y, typename MakeIndexPack<N>::type{});
   }
+  /**
+   * @brief Accumulates each sparse row's contributions to the destination
+   * vector using shared slot ranges.
+   *
+   * @tparam T Matrix element type.
+   * @tparam N Shared inner dimension of the product.
+   * @tparam K Number of columns in the result.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param a Vector indexed by sparse rows.
+   * @param B Sparse right operand.
+   * @param y Destination vector to which contributions are added.
+   */
   template <typename T, std::size_t N, std::size_t K, typename Indices,
             typename Pointers>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
@@ -1524,6 +2029,22 @@ template <bool TransposeInput> struct DenseSparse {
     static_cast<void>(sequenced);
   }
 
+  /**
+   * @brief Accumulates a dense-by-sparse product using fixed row indices,
+   * reading the dense input in the orientation selected by TransposeInput.
+   *
+   * @tparam T Matrix element type.
+   * @tparam ARow Number of rows in the dense input before any transpose.
+   * @tparam AColumn Number of columns in the dense input before any transpose.
+   * @tparam N Shared inner dimension of the product.
+   * @tparam M Number of output rows.
+   * @tparam K Number of columns in the result.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param A Dense left operand before any transpose.
+   * @param B Sparse right operand.
+   * @param Y Dense destination to which the products are added.
+   */
   template <typename T, std::size_t ARow, std::size_t AColumn, std::size_t N,
             std::size_t M, std::size_t K, typename Indices, typename Pointers>
   static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
@@ -1535,6 +2056,22 @@ template <bool TransposeInput> struct DenseSparse {
                   "CSR column index outside dense output column range");
     rows(A, B, Y, typename MakeIndexPack<N>::type{});
   }
+  /**
+   * @brief Accumulates contributions from each stored right-hand entry using
+   * shared row ranges and the selected dense input orientation.
+   *
+   * @tparam T Matrix element type.
+   * @tparam ARow Number of rows in the dense input before any transpose.
+   * @tparam AColumn Number of columns in the dense input before any transpose.
+   * @tparam N Shared inner dimension of the product.
+   * @tparam M Number of output rows.
+   * @tparam K Number of columns in the result.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param A Dense left operand before any transpose.
+   * @param B Sparse right operand.
+   * @param Y Dense destination to which the products are added.
+   */
   template <typename T, std::size_t ARow, std::size_t AColumn, std::size_t N,
             std::size_t M, std::size_t K, typename Indices, typename Pointers>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
@@ -1586,6 +2123,20 @@ struct SparseDenseTranspose {
     static_cast<void>(sequenced);
   }
 
+  /**
+   * @brief Computes the product of a sparse left operand and a transposed
+   * dense right operand using fixed output columns.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of output rows.
+   * @tparam N Shared inner dimension of the product.
+   * @tparam K Number of columns in the result.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param A Sparse left operand.
+   * @param B Dense right operand before transposition.
+   * @param Y Dense matrix receiving the product.
+   */
   template <typename T, std::size_t M, std::size_t N, std::size_t K,
             typename Indices, typename Pointers>
   static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
@@ -1596,6 +2147,20 @@ struct SparseDenseTranspose {
                   "CSR column index outside dense input column range");
     columns(A, B, Y, typename MakeIndexPack<K>::type{});
   }
+  /**
+   * @brief Computes each output dot product from a sparse row and a row of the
+   * dense right operand.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of output rows.
+   * @tparam N Shared inner dimension of the product.
+   * @tparam K Number of columns in the result.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param A Sparse left operand.
+   * @param B Dense right operand before transposition.
+   * @param Y Dense matrix receiving the product.
+   */
   template <typename T, std::size_t M, std::size_t N, std::size_t K,
             typename Indices, typename Pointers>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
@@ -1634,6 +2199,20 @@ struct DenseSparseTranspose {
     static_cast<void>(sequenced);
   }
 
+  /**
+   * @brief Computes the product of a dense left operand and a transposed
+   * sparse right operand using fixed row traversal.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of output rows.
+   * @tparam N Number of rows in the sparse right operand.
+   * @tparam K Shared inner dimension of the product.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param A Dense left operand.
+   * @param B Sparse right operand before transposition.
+   * @param Y Dense matrix receiving the product.
+   */
   template <typename T, std::size_t M, std::size_t N, std::size_t K,
             typename Indices, typename Pointers>
   static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
@@ -1643,6 +2222,20 @@ struct DenseSparseTranspose {
       Matrix<T, M, N> &Y) {
     rows(A, B, Y, typename MakeIndexPack<N>::type{});
   }
+  /**
+   * @brief Computes each output dot product from a dense row and the stored
+   * entries of a right-hand row.
+   *
+   * @tparam T Matrix element type.
+   * @tparam M Number of output rows.
+   * @tparam N Number of rows in the sparse right operand.
+   * @tparam K Shared inner dimension of the product.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param A Dense left operand.
+   * @param B Sparse right operand before transposition.
+   * @param Y Dense matrix receiving the product.
+   */
   template <typename T, std::size_t M, std::size_t N, std::size_t K,
             typename Indices, typename Pointers>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
@@ -1687,6 +2280,20 @@ struct SparseTransposeDense {
     static_cast<void>(sequenced);
   }
 
+  /**
+   * @brief Accumulates the product of a transposed sparse left operand and a
+   * dense right operand using fixed output columns.
+   *
+   * @tparam T Matrix element type.
+   * @tparam N Shared inner dimension of the product.
+   * @tparam M Number of output rows.
+   * @tparam K Number of columns in the result.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param A Sparse left operand before transposition.
+   * @param B Dense right operand.
+   * @param Y Dense destination to which the products are added.
+   */
   template <typename T, std::size_t N, std::size_t M, std::size_t K,
             typename Indices, typename Pointers>
   static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
@@ -1697,6 +2304,20 @@ struct SparseTransposeDense {
                   "CSR column index outside dense output row range");
     columns(A, B, Y, typename MakeIndexPack<K>::type{});
   }
+  /**
+   * @brief Adds each sparse entry's contribution to the dense output row
+   * selected by its column index.
+   *
+   * @tparam T Matrix element type.
+   * @tparam N Shared inner dimension of the product.
+   * @tparam M Number of output rows.
+   * @tparam K Number of columns in the result.
+   * @tparam Indices CSR column-index descriptor.
+   * @tparam Pointers CSR row-pointer descriptor.
+   * @param A Sparse left operand before transposition.
+   * @param B Dense right operand.
+   * @param Y Dense destination to which the products are added.
+   */
   template <typename T, std::size_t N, std::size_t M, std::size_t K,
             typename Indices, typename Pointers>
   static typename std::enable_if<IndexRange::UsePack<T>::value &&
@@ -1983,18 +2604,38 @@ struct RowTraversal<Operation, A, B, Output, BRow, IndexPack<Rows...>> {
   }
 };
 
-/** @brief Determine the furthest stored column above/below a row of A.
+/**
+ * @brief Measures how far stored columns extend below or above the diagonal. A
+ * right-transposed product uses this bound to skip row pairs whose column
+ * ranges cannot intersect.
  *
- * If B's row spans columns [lo,hi], only A rows between lo-upper and
- * hi+lower can contribute to A*B^T. The bounds hold for unsorted and repeated
- * CSR columns. In particular, diagonal operands need only one row pair.
+ * @tparam A CSR descriptor providing the index and pointer lists.
+ * @tparam Lower True to measure distances below the diagonal, false for
+ *               distances above it.
  */
 template <class A, bool Lower> struct Bandwidth : SparseRows::Widest {
   using I = typename A::Index;
   using P = typename A::Pointer;
+  /**
+   * @brief Measures the distance of a coordinate from the diagonal in the
+   * selected direction.
+   *
+   * @param row Zero-based logical row.
+   * @param col Zero-based logical column.
+   * @return The one-sided distance, or zero on the opposite side.
+   */
   static constexpr std::size_t difference(std::size_t row, std::size_t col) {
     return Lower ? (row > col ? row - col : 0) : (col > row ? col - row : 0);
   }
+  /**
+   * @brief Finds the largest one-sided distance over a range of stored entries
+   * in a row.
+   *
+   * @param row Zero-based logical row.
+   * @param first First CSR slot in the interval.
+   * @param end One past the last CSR slot in the interval.
+   * @return The greatest distance in the interval, or zero for an empty span.
+   */
   static constexpr std::size_t entries(std::size_t row, std::size_t first,
                                        std::size_t end) {
     return first == end ? 0
@@ -2004,6 +2645,15 @@ template <class A, bool Lower> struct Bandwidth : SparseRows::Widest {
                      entries(row, first, first + (end - first) / 2),
                      entries(row, first + (end - first) / 2, end));
   }
+  /**
+   * @brief Calculates the bandwidth of a single row, using its endpoint
+   * columns when entries are consecutive.
+   *
+   * @param r Zero-based logical row.
+   * @param first First CSR slot in the interval.
+   * @param end One past the last CSR slot in the interval.
+   * @return The largest one-sided distance in the row.
+   */
   static constexpr std::size_t row(std::size_t r, std::size_t first,
                                    std::size_t end) {
     return first == end ? 0
@@ -2013,6 +2663,14 @@ template <class A, bool Lower> struct Bandwidth : SparseRows::Widest {
                      difference(r, SparseRows::column<I, P>(r, end - 1)))
                : entries(r, first, end);
   }
+  /**
+   * @brief Reduces the bandwidth of a half-open interval of rows.
+   *
+   * @param first First row in the interval.
+   * @param end One past the last row in the interval.
+   * @return The maximum row bandwidth over the interval, or zero for an empty
+   * interval.
+   */
   static constexpr std::size_t rows(std::size_t first, std::size_t end) {
     return first == end ? 0
            : end - first == 1
@@ -2022,7 +2680,19 @@ template <class A, bool Lower> struct Bandwidth : SparseRows::Widest {
   }
 };
 
-/** @brief Apply the product after reading the current sparse output value. */
+/**
+ * @brief Adds one product at a sparse output coordinate, reading its last
+ * stored value and writing the sum to all matching slots.
+ *
+ * @tparam O CSR descriptor of the output matrix.
+ * @tparam Out Sparse destination matrix type.
+ * @tparam T Matrix element type.
+ * @param out Sparse destination to which contributions are added.
+ * @param row Zero-based logical row.
+ * @param col Zero-based logical column.
+ * @param left Value read from the left operand.
+ * @param right Value read from the right operand.
+ */
 template <class O, class Out, class T>
 inline void add_product(Out &out, std::size_t row, std::size_t col,
                         const T &left, const T &right) {
@@ -2031,9 +2701,24 @@ inline void add_product(Out &out, std::size_t row, std::size_t col,
       [&](const T &previous) { return previous + left * right; });
 }
 
-/** @brief Reuse CSR row and slot packs for ordinary and left-transposed
- * products. */
+/**
+ * @brief Accumulates ordinary and left-transposed sparse products using the
+ * stored row spans of both operands.
+ *
+ * @tparam Operation Sparse product orientation.
+ */
 template <Kind Operation> struct SharedProduct {
+  /**
+   * @brief Visits left rows in descending order and accumulates every
+   * contributing stored pair into its output coordinate.
+   *
+   * @tparam A Left sparse operand type.
+   * @tparam B Right sparse operand type.
+   * @tparam Output Sparse destination matrix type.
+   * @param a Sparse left operand.
+   * @param b Sparse right operand.
+   * @param out Sparse destination to which contributions are added.
+   */
   template <class A, class B, class Output>
   static void run(const A &a, const B &b, Output &out) {
     using AD = Descriptor<A>;
@@ -2058,9 +2743,22 @@ template <Kind Operation> struct SharedProduct {
   }
 };
 
-/** @brief Visit B rows then eligible A rows in their original descending order.
+/**
+ * @brief Multiplies a sparse matrix by a transposed sparse matrix using the
+ * bandwidth of the left operand to restrict candidate row pairs.
  */
 template <> struct SharedProduct<TransposeRight> {
+  /**
+   * @brief Visits nonempty right rows in descending order and accumulates
+   * matching left and right columns within the possible bandwidth.
+   *
+   * @tparam A Left sparse operand type.
+   * @tparam B Right sparse operand type.
+   * @tparam Output Sparse destination matrix type.
+   * @param a Sparse left operand.
+   * @param b Sparse right operand.
+   * @param out Sparse destination to which contributions are added.
+   */
   template <class A, class B, class Output>
   static void run(const A &a, const B &b, Output &out) {
     using AD = Descriptor<A>;
@@ -2104,10 +2802,24 @@ template <> struct SharedProduct<TransposeRight> {
   }
 };
 
-/** @brief Validate stored indices only when the large product kernel is
- * eligible. */
+/**
+ * @brief Tests whether the shared sparse product is eligible, deferring column
+ * validation until the dimensions qualify.
+ *
+ * @tparam AD CSR descriptor of the left operand.
+ * @tparam BD CSR descriptor of the right operand.
+ * @tparam Large Whether the scalar type and extents qualify for shared
+ *               traversal.
+ */
 template <class AD, class BD, bool Large>
 struct ValidSharedProduct : std::false_type {};
+/**
+ * @brief Verifies that both operands' used column indices lie within their
+ * declared column counts.
+ *
+ * @tparam AD CSR descriptor of the left operand.
+ * @tparam BD CSR descriptor of the right operand.
+ */
 template <class AD, class BD>
 struct ValidSharedProduct<AD, BD, true>
     : std::integral_constant<
@@ -2138,6 +2850,17 @@ template <Kind Operation> struct Dispatch {
     static_cast<void>(sequenced);
   }
 
+  /**
+   * @brief Expands the contributions for each left input row, visiting the
+   * right input rows separately for a right-transposed product.
+   *
+   * @tparam A Left sparse operand type.
+   * @tparam B Right sparse operand type.
+   * @tparam Output Sparse destination matrix type.
+   * @param a Sparse left operand.
+   * @param b Sparse right operand.
+   * @param out Sparse destination to which contributions are added.
+   */
   template <typename A, typename B, typename Output>
   static void run_coordinate(const A &a, const B &b, Output &out) {
     columns(a, b, out,
@@ -2145,6 +2868,17 @@ template <Kind Operation> struct Dispatch {
                 ? Descriptor<B>::rows
                 : 1 > ::type{});
   }
+  /**
+   * @brief Selects the coordinate or shared sparse product from the scalar
+   * type, extents and validity of the stored indices.
+   *
+   * @tparam A Left sparse operand type.
+   * @tparam B Right sparse operand type.
+   * @tparam Output Sparse destination matrix type.
+   * @param a Sparse left operand.
+   * @param b Sparse right operand.
+   * @param out Sparse destination to which contributions are added.
+   */
   template <class A, class B, class Output>
   static void run(const A &a, const B &b, Output &out) {
     using AD = Descriptor<A>;
@@ -2157,11 +2891,33 @@ template <Kind Operation> struct Dispatch {
     using Shared = ValidSharedProduct<AD, BD, large>;
     run_selected(a, b, out, std::integral_constant<bool, Shared::value>{});
   }
+  /**
+   * @brief Accumulates the sparse product through the shared row traversal
+   * selected by the true tag.
+   *
+   * @tparam A Left sparse operand type.
+   * @tparam B Right sparse operand type.
+   * @tparam Output Sparse destination matrix type.
+   * @param a Sparse left operand.
+   * @param b Sparse right operand.
+   * @param out Sparse destination to which contributions are added.
+   */
   template <class A, class B, class Output>
   static void run_selected(const A &a, const B &b, Output &out,
                            std::true_type) {
     SharedProduct<Operation>::run(a, b, out);
   }
+  /**
+   * @brief Accumulates the sparse product through the coordinate expansion
+   * selected by the false tag.
+   *
+   * @tparam A Left sparse operand type.
+   * @tparam B Right sparse operand type.
+   * @tparam Output Sparse destination matrix type.
+   * @param a Sparse left operand.
+   * @param b Sparse right operand.
+   * @param out Sparse destination to which contributions are added.
+   */
   template <class A, class B, class Output>
   static void run_selected(const A &a, const B &b, Output &out,
                            std::false_type) {

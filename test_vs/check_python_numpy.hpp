@@ -6164,8 +6164,13 @@ void CheckPythonNumpy<T>::check_dot(void) {
     tester.throw_error_if_test_failed();
 }
 
-/** @brief Check pack boundaries, accumulation order and structural zero handling. */
 #ifndef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
+/**
+ * @brief Checks large NumPy traversals at pack and matrix boundaries.
+ *
+ * Covers row-major scans, floating-point accumulation order, convolution and
+ * structural zeros across adjacent blocks.
+ */
 inline void check_large_numpy_traversal() {
     using namespace PythonNumpy;
     MCAPTester<double> tester;

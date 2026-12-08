@@ -38,13 +38,40 @@
 namespace PythonNumpy {
 
 namespace ConcatenateTraversal {
-/** @brief Read the source coordinate represented by a concatenated cell. */
+/**
+ * @brief Reads an entry of a vertically concatenated matrix.
+ *
+ * Rows after the first input are addressed relative to the start of the second
+ * input.
+ *
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @param a Upper matrix.
+ * @param b Lower matrix.
+ * @param row Row in the combined matrix.
+ * @param col Column in the combined matrix.
+ * @return Value at (row, col) in the combined matrix.
+ */
 template <typename A, typename B>
 inline typename A::Value_Complex_Type
 read(const A &a, const B &b, std::size_t row, std::size_t col, std::true_type) {
   return row < A::ROWS ? MatrixTraversal::read(a, row, col)
                        : MatrixTraversal::read(b, row - A::ROWS, col);
 }
+/**
+ * @brief Reads an entry of a horizontally concatenated matrix.
+ *
+ * Columns after the first input are addressed relative to the start of the
+ * second input.
+ *
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @param a Left matrix.
+ * @param b Right matrix.
+ * @param row Row in the combined matrix.
+ * @param col Column in the combined matrix.
+ * @return Value at (row, col) in the combined matrix.
+ */
 template <typename A, typename B>
 inline typename A::Value_Complex_Type read(const A &a, const B &b,
                                            std::size_t row, std::size_t col,
@@ -52,6 +79,24 @@ inline typename A::Value_Complex_Type read(const A &a, const B &b,
   return col < A::COLS ? MatrixTraversal::read(a, row, col)
                        : MatrixTraversal::read(b, row, col - A::COLS);
 }
+/**
+ * @brief Copies the concatenation of two matrices into a dense destination.
+ *
+ * Writes each destination column in storage order.
+ *
+ * @tparam T Destination element type.
+ * @tparam M Destination row count.
+ * @tparam N Destination column count.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @tparam Direction Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @param y Destination matrix with the concatenated shape.
+ * @param a First input matrix.
+ * @param b Second input matrix.
+ * @param direction Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ */
 template <typename T, std::size_t M, std::size_t N, typename A, typename B,
           typename Direction>
 inline void shared(Base::Matrix::Matrix<T, M, N> &y, const A &a, const B &b,
@@ -62,8 +107,26 @@ inline void shared(Base::Matrix::Matrix<T, M, N> &y, const A &a, const B &b,
     });
   });
 }
-/** @brief Fill the output CSR rows directly, visiting only their stored
- * columns. */
+/**
+ * @brief Copies the concatenation of two matrices into a sparse destination.
+ *
+ * Visits only the columns stored in each destination CSR row.
+ *
+ * @tparam T Destination element type.
+ * @tparam M Destination row count.
+ * @tparam N Destination column count.
+ * @tparam I Type containing the CSR column indices.
+ * @tparam P Type containing the CSR row offsets.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @tparam Direction Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @param y Destination matrix with the concatenated shape and sparsity pattern.
+ * @param a First input matrix.
+ * @param b Second input matrix.
+ * @param direction Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ */
 template <typename T, std::size_t M, std::size_t N, typename I, typename P,
           typename A, typename B, typename Direction>
 inline void shared(Base::Matrix::CompiledSparseMatrix<T, M, N, I, P> &y,
@@ -75,42 +138,156 @@ inline void shared(Base::Matrix::CompiledSparseMatrix<T, M, N, I, P> &y,
         });
   });
 }
+/**
+ * @brief Stacks the first matrix above the second.
+ *
+ * Uses the corresponding base matrix concatenation routine.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @param y Destination with the combined shape.
+ * @param a Upper matrix.
+ * @param b Lower matrix.
+ */
 template <typename Y, typename A, typename B>
 inline void update_impl(Y &y, const A &a, const B &b, std::true_type,
                         std::false_type) {
   Base::Matrix::update_vertically_concatenated_matrix(y.matrix, a.matrix,
                                                       b.matrix);
 }
+/**
+ * @brief Places the second matrix to the right of the first.
+ *
+ * Uses the corresponding base matrix concatenation routine.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @param y Destination with the combined shape.
+ * @param a Left matrix.
+ * @param b Right matrix.
+ */
 template <typename Y, typename A, typename B>
 inline void update_impl(Y &y, const A &a, const B &b, std::false_type,
                         std::false_type) {
   Base::Matrix::update_horizontally_concatenated_matrix(y.matrix, a.matrix,
                                                         b.matrix);
 }
+/**
+ * @brief Updates the destination with the requested concatenation.
+ *
+ * Reads the appropriate input for each stored output coordinate.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @tparam D Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @param y Destination with the combined shape.
+ * @param a First input matrix.
+ * @param b Second input matrix.
+ * @param d Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ */
 template <typename Y, typename A, typename B, typename D>
 inline void update_impl(Y &y, const A &a, const B &b, D d, std::true_type) {
   shared(y.matrix, a, b, d);
 }
+/**
+ * @brief Updates the destination with the requested concatenation.
+ *
+ * The destination shape, scalar type and build configuration determine which
+ * traversal is used.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @tparam D Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @param y Destination with the combined shape.
+ * @param a First input matrix.
+ * @param b Second input matrix.
+ * @param d Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ */
 template <typename Y, typename A, typename B, typename D>
 inline void update(Y &y, const A &a, const B &b, D d) {
   update_impl(y, a, b, d,
               SparseResultOperation::Share<typename Y::Value_Complex_Type,
                                            Y::ROWS, Y::COLS>{});
 }
+/**
+ * @brief Stacks the first matrix above the second.
+ *
+ * Uses the corresponding base matrix concatenation routine.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @param a Upper matrix.
+ * @param b Lower matrix.
+ * @return Matrix containing both inputs in the requested order.
+ */
 template <typename Y, typename A, typename B>
 inline Y make_impl(const A &a, const B &b, std::true_type, std::false_type) {
   return Y(Base::Matrix::concatenate_vertically(a.matrix, b.matrix));
 }
+/**
+ * @brief Places the second matrix to the right of the first.
+ *
+ * Uses the corresponding base matrix concatenation routine.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @param a Left matrix.
+ * @param b Right matrix.
+ * @return Matrix containing both inputs in the requested order.
+ */
 template <typename Y, typename A, typename B>
 inline Y make_impl(const A &a, const B &b, std::false_type, std::false_type) {
   return Y(Base::Matrix::concatenate_horizontally(a.matrix, b.matrix));
 }
+/**
+ * @brief Builds a matrix containing the requested concatenation.
+ *
+ * Reads the appropriate input for each stored output coordinate.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @tparam D Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @param a First input matrix.
+ * @param b Second input matrix.
+ * @param d Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @return Matrix containing both inputs in the requested order.
+ */
 template <typename Y, typename A, typename B, typename D>
 inline Y make_impl(const A &a, const B &b, D d, std::true_type) {
   Y out;
   shared(out.matrix, a, b, d);
   return out;
 }
+/**
+ * @brief Builds a matrix containing the requested concatenation.
+ *
+ * The destination shape, scalar type and build configuration determine which
+ * traversal is used.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @tparam D Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @param a First input matrix.
+ * @param b Second input matrix.
+ * @param d Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @return Matrix containing both inputs in the requested order.
+ */
 template <typename Y, typename A, typename B, typename D>
 inline Y make(const A &a, const B &b, D d) {
   return make_impl<Y>(

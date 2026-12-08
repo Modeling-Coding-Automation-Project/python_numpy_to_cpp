@@ -13,17 +13,38 @@ namespace Matrix {
 
 namespace MathTransform {
 
-/** @brief Choose either the original container overload or a fixed-size scalar
- * traversal. */
+/**
+ * @brief Selects the whole-container math overload for general storage types.
+ *
+ * Array specializations provide their element type for scalar traversal. The
+ * primary template passes the storage itself to the operation.
+ *
+ * @tparam Storage Input and output storage type.
+ */
 template <typename Storage> struct Shape : std::false_type {
   using Scalar = Storage;
 };
+/**
+ * @brief Selects scalar traversal for an empty or sufficiently long fixed
+ * array.
+ *
+ * @tparam T Array element type.
+ * @tparam N Number of array elements.
+ */
 template <typename T, std::size_t N>
 struct Shape<std::array<T, N>>
     : std::integral_constant<
           bool, N == 0 || IndexRange::UseSharedTraversal<N>::value> {
   using Scalar = T;
 };
+/**
+ * @brief Selects scalar traversal for an empty or sufficiently large
+ * column-major array.
+ *
+ * @tparam T Scalar element type.
+ * @tparam M Number of elements per stored column.
+ * @tparam N Number of stored columns.
+ */
 template <typename T, std::size_t M, std::size_t N>
 struct Shape<std::array<std::array<T, M>, N>>
     : std::integral_constant<bool,
@@ -32,14 +53,35 @@ struct Shape<std::array<std::array<T, M>, N>>
   using Scalar = T;
 };
 
-/** @brief Store one result from a PythonMath scalar or container overload. */
+/**
+ * @brief Invokes the math operation once and assigns its result.
+ *
+ * @tparam Output Type of the scalar or whole container receiving the result.
+ * @tparam Operation Type of the mathematical callable.
+ * @tparam Inputs Types of the input operands.
+ * @param out Destination for the computed values.
+ * @param op Callable applied to the input values.
+ * @param inputs Input values accepted by one invocation of the operation.
+ */
 template <typename Output, typename Operation, typename... Inputs>
 inline void transform(Output &out, const Operation &op, std::false_type,
                       const Inputs &...inputs) {
   out = op(inputs...);
 }
 
-/** @brief Visit fixed array entries from last to first, matching PythonMath. */
+/**
+ * @brief Applies a scalar operation to corresponding entries of fixed arrays.
+ *
+ * The traversal runs from the last index to the first.
+ *
+ * @tparam T Output element type.
+ * @tparam N Number of entries in each array.
+ * @tparam Operation Type of the mathematical callable.
+ * @tparam Inputs Types of the input operands.
+ * @param out Destination for the computed values.
+ * @param op Callable applied to the input values.
+ * @param inputs Input arrays with the same extent as out.
+ */
 template <typename T, std::size_t N, typename Operation, typename... Inputs>
 inline void transform(std::array<T, N> &out, const Operation &op,
                       std::true_type, const Inputs &...inputs) {
@@ -49,7 +91,19 @@ inline void transform(std::array<T, N> &out, const Operation &op,
   });
 }
 
-/** @brief Process columns and their stored rows with the same scalar operation.
+/**
+ * @brief Applies the scalar operation down each column of a dense matrix.
+ *
+ * The traversal visits columns and their entries in descending index order.
+ *
+ * @tparam T Output element type.
+ * @tparam M Number of elements per stored column.
+ * @tparam N Number of columns.
+ * @tparam Operation Type of the mathematical callable.
+ * @tparam Inputs Types of the input operands.
+ * @param out Destination for the computed values.
+ * @param op Callable applied to the input values.
+ * @param inputs Input column-major arrays with the same shape as out.
  */
 template <typename T, std::size_t M, std::size_t N, typename Operation,
           typename... Inputs>
@@ -61,24 +115,56 @@ inline void transform(std::array<std::array<T, M>, N> &out, const Operation &op,
   });
 }
 
-/** @brief Dispatch PythonMath with the scalar or container signature at compile
- * time. */
+/**
+ * @brief Selects the PythonMath function signature for the storage shape.
+ *
+ * A shared traversal calls the scalar function at each stored entry. A
+ * conventional traversal invokes the function accepting the complete container.
+ *
+ * @tparam Storage Type of the input and output containers.
+ */
 template <typename Storage> struct Apply {
   using Shared = typename Shape<Storage>::type;
   using Value =
       typename std::conditional<Shared::value, typename Shape<Storage>::Scalar,
                                 Storage>::type;
+  /**
+   * @brief Applies a unary math function using the selected storage traversal.
+   *
+   * @tparam Op Function accepting one value of the selected scalar or storage
+   * type.
+   * @param out Destination for the result.
+   * @param in Input storage.
+   */
   template <Value (*Op)(const Value &)>
   static void unary(Storage &out, const Storage &in) {
     transform(
         out, [](const Value &x) { return Op(x); }, Shared{}, in);
   }
+  /**
+   * @brief Applies a binary math function to matching input coordinates.
+   *
+   * @tparam Op Function accepting two values of the selected scalar or storage
+   * type.
+   * @param out Destination for the result.
+   * @param a First input storage.
+   * @param b Second input storage with the same shape.
+   */
   template <Value (*Op)(const Value &, const Value &)>
   static void binary(Storage &out, const Storage &a, const Storage &b) {
     transform(
         out, [](const Value &x, const Value &y) { return Op(x, y); }, Shared{},
         a, b);
   }
+  /**
+   * @brief Applies one scalar argument to every entry of the input.
+   *
+   * @tparam T Type of the scalar argument.
+   * @tparam Op Function accepting the selected value type and the scalar.
+   * @param out Destination for the result.
+   * @param in Input storage.
+   * @param y Scalar passed as the second argument to every invocation.
+   */
   template <typename T, Value (*Op)(const Value &, const T &)>
   static void scalar(Storage &out, const Storage &in, const T &y) {
     transform(
@@ -332,7 +418,18 @@ compute(std::vector<std::vector<T>> &result,
   FmodCoreColMajor<T, M, N, N - 1>::compute(result, matrix, y);
 }
 
-/** @brief Process long columns without a per-index recursive specialization. */
+/**
+ * @brief Computes element-wise floating-point remainders in a fixed array.
+ *
+ * Visits columns and their elements in descending order.
+ *
+ * @tparam T Scalar type of the matrix or vector elements.
+ * @tparam M Number of rows.
+ * @tparam N Number of columns.
+ * @param result Destination with the same column-major shape as the input.
+ * @param matrix Input values stored by column.
+ * @param y Divisor passed to PythonMath::fmod.
+ */
 template <typename T, std::size_t M, std::size_t N>
 inline typename std::enable_if<
     MathTransform::Shape<std::array<std::array<T, M>, N>>::value>::type
@@ -343,7 +440,19 @@ compute(std::array<std::array<T, M>, N> &result,
       std::true_type{}, matrix);
 }
 
-/** @brief Process long columns without a per-index recursive specialization. */
+/**
+ * @brief Computes the floating-point remainders of a vector-backed matrix.
+ *
+ * Processes the columns from last to first using the PythonMath vector
+ * overload.
+ *
+ * @tparam T Scalar type of the matrix or vector elements.
+ * @tparam M Number of rows.
+ * @tparam N Number of columns.
+ * @param result Destination with the same column-major shape as the input.
+ * @param matrix Input values stored by column.
+ * @param y Divisor passed to PythonMath::fmod.
+ */
 template <typename T, std::size_t M, std::size_t N>
 inline typename std::enable_if<IndexRange::UseSharedTraversal<N>::value ||
                                N == 0>::type
@@ -1185,7 +1294,18 @@ compute(std::vector<std::vector<T>> &result,
   PowCoreColMajor<T, M, N, N - 1>::compute(result, matrix, y);
 }
 
-/** @brief Process long columns without a per-index recursive specialization. */
+/**
+ * @brief Raises each entry of a fixed array to the supplied exponent.
+ *
+ * Visits columns and their elements in descending order.
+ *
+ * @tparam T Scalar type of the matrix or vector elements.
+ * @tparam M Number of rows.
+ * @tparam N Number of columns.
+ * @param result Destination with the same column-major shape as the input.
+ * @param matrix Input values stored by column.
+ * @param y Exponent passed to PythonMath::pow.
+ */
 template <typename T, std::size_t M, std::size_t N>
 inline typename std::enable_if<
     MathTransform::Shape<std::array<std::array<T, M>, N>>::value>::type
@@ -1196,7 +1316,19 @@ compute(std::array<std::array<T, M>, N> &result,
       std::true_type{}, matrix);
 }
 
-/** @brief Process long columns without a per-index recursive specialization. */
+/**
+ * @brief Raises the entries of a vector-backed matrix to a scalar power.
+ *
+ * Processes the columns from last to first using the PythonMath vector
+ * overload.
+ *
+ * @tparam T Scalar type of the matrix or vector elements.
+ * @tparam M Number of rows.
+ * @tparam N Number of columns.
+ * @param result Destination with the same column-major shape as the input.
+ * @param matrix Input values stored by column.
+ * @param y Exponent passed to PythonMath::pow.
+ */
 template <typename T, std::size_t M, std::size_t N>
 inline typename std::enable_if<IndexRange::UseSharedTraversal<N>::value ||
                                N == 0>::type

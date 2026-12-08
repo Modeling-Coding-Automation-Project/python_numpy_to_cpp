@@ -22,23 +22,96 @@
 
 namespace PythonNumpy {
 
+/**
+ * @brief Declares the fixed-size matrix wrapper used by the coordinate
+ * accessors.
+ *
+ * @tparam C Storage tag for a dense, diagonal or sparse matrix.
+ * @tparam T Element type.
+ * @tparam M Row extent.
+ * @tparam N Column extent of the storage specialization.
+ * @tparam S Sparsity descriptor for sparse storage, or void.
+ */
 template <typename C, typename T, std::size_t M, std::size_t N, typename S>
 class Matrix;
+/**
+ * @brief Identifies dense storage in matrix traversal overloads.
+ */
 class DefDense;
+/**
+ * @brief Identifies diagonal storage in matrix traversal overloads.
+ */
 class DefDiag;
+/**
+ * @brief Identifies sparse storage in matrix traversal overloads.
+ */
 class DefSparse;
+/**
+ * @brief Declares the block matrix accepted by the substitution helpers.
+ *
+ * @tparam Tuple Tuple of constituent matrix types in block-row order.
+ * @tparam R Number of block rows.
+ * @tparam C Number of block columns.
+ */
 template <class Tuple, std::size_t R, std::size_t C> class AugmentedMatrix;
 
 namespace MatrixTraversal {
-// Qualified calls in the substitution kernels also accept a tuple of blocks.
+/**
+ * @brief Reads an entry using coordinates in the entire block matrix.
+ *
+ * The block matrix overload is declared here so substitution can use the same
+ * accessor for native and block matrices.
+ *
+ * @tparam Tuple Tuple of constituent matrix types.
+ * @tparam R Number of block rows.
+ * @tparam C Number of block columns.
+ * @param a Source block matrix.
+ * @param row Zero-based row in the assembled matrix.
+ * @param col Zero-based column in the assembled matrix.
+ * @return Value at (row, col).
+ */
 template <class Tuple, std::size_t R, std::size_t C>
 inline typename AugmentedMatrix<Tuple, R, C>::Value_Type
 read(const AugmentedMatrix<Tuple, R, C> &a, std::size_t row, std::size_t col);
+/**
+ * @brief Writes a value using coordinates in the entire block matrix.
+ *
+ * The owning block determines whether the coordinate has writable storage.
+ *
+ * @tparam Tuple Tuple of constituent matrix types.
+ * @tparam R Number of block rows.
+ * @tparam C Number of block columns.
+ * @tparam V Type of the value to assign.
+ * @param a Destination block matrix.
+ * @param row Zero-based row in the assembled matrix.
+ * @param col Zero-based column in the assembled matrix.
+ * @param value Value to store.
+ */
 template <class Tuple, std::size_t R, std::size_t C, class V>
 inline void write(AugmentedMatrix<Tuple, R, C> &a, std::size_t row,
                   std::size_t col, const V &value);
-/** @brief Enable indexed traversal for library matrix storage types. */
+/**
+ * @brief Indicates whether a matrix supports the shared coordinate accessors.
+ *
+ * The primary template evaluates to false. Supported storage types specialize
+ * the trait.
+ *
+ * @tparam A Matrix type to inspect.
+ */
 template <typename A> struct SupportsAccess : std::false_type {};
+/**
+ * @brief Enables shared access for supported dense, diagonal and sparse
+ * wrappers.
+ *
+ * The element type must also permit pack expansion under the active
+ * configuration.
+ *
+ * @tparam C Matrix storage tag.
+ * @tparam T Element type.
+ * @tparam M Matrix row extent.
+ * @tparam N Matrix column extent of the storage specialization.
+ * @tparam S Sparsity descriptor or void.
+ */
 template <typename C, typename T, std::size_t M, std::size_t N, typename S>
 struct SupportsAccess<Matrix<C, T, M, N, S>>
     : std::integral_constant<bool,
@@ -47,34 +120,83 @@ struct SupportsAccess<Matrix<C, T, M, N, S>>
                                   std::is_same<C, DefDiag>::value ||
                                   std::is_same<C, DefSparse>::value)> {};
 
+/**
+ * @brief Selects shared traversal for a large pair of indexable matrices.
+ *
+ * Uses the common work estimate for an M-by-N traversal.
+ *
+ * @tparam A First matrix type.
+ * @tparam B Second matrix type.
+ * @tparam M Number of rows to traverse.
+ * @tparam N Number of columns to traverse.
+ */
 template <typename A, typename B, std::size_t M, std::size_t N = 1>
 using Share = std::integral_constant<
     bool, SupportsAccess<A>::value && SupportsAccess<B>::value &&
               Base::Matrix::IndexRange::UseSharedTraversal<M, N>::value>;
 
-/** @brief Keep ordinary block and concatenation shapes on their
- * fixed-coordinate paths. */
+/**
+ * @brief Selects shared traversal for large structural copies.
+ *
+ * Both matrices must support coordinate access and at least one copied
+ * dimension must reach 256.
+ *
+ * @tparam A First matrix type.
+ * @tparam B Second matrix type.
+ * @tparam M Number of rows to traverse.
+ * @tparam N Number of columns to traverse.
+ */
 template <typename A, typename B, std::size_t M, std::size_t N = 1>
 using ShareStructural =
     std::integral_constant<bool, SupportsAccess<A>::value &&
                                      SupportsAccess<B>::value &&
                                      (M >= 256 || N >= 256)>;
 
-/** @brief Read a coordinate by value, matching the compile-time get accessor.
+/**
+ * @brief Reads an entry from a dense matrix by logical row and column.
+ *
+ * The underlying storage indexes the column first.
+ *
+ * @tparam T Matrix element type.
+ * @tparam M Number of matrix rows.
+ * @tparam N Number of matrix columns.
+ * @param a Source dense matrix.
+ * @param i Zero-based row index.
+ * @param j Zero-based column index.
+ * @return Copy of the entry at (i, j).
  */
 template <typename T, std::size_t M, std::size_t N>
 inline T read(const Matrix<DefDense, T, M, N, void> &a, std::size_t i,
               std::size_t j) {
   return a.matrix.data[j][i];
 }
+/**
+ * @brief Reads a diagonal matrix at a logical coordinate.
+ *
+ * @tparam T Element type.
+ * @tparam M Order of the diagonal matrix.
+ * @param a Source diagonal matrix.
+ * @param i Zero-based row index.
+ * @param j Zero-based column index.
+ * @return Stored diagonal entry if i equals j, or zero otherwise.
+ */
 template <typename T, std::size_t M>
 inline T read(const Matrix<DefDiag, T, M, 1, void> &a, std::size_t i,
               std::size_t j) {
   return i == j ? a.matrix.data[i] : static_cast<T>(0);
 }
 
-/** @brief Locate a column in the sorted, unique CSR row of a Python sparse
- * matrix. */
+/**
+ * @brief Finds the insertion slot for a column in a sorted CSR row.
+ *
+ * Binary search operates on the half-open interval [first, last).
+ *
+ * @tparam I Type containing the CSR column indices.
+ * @param first First slot in the search interval.
+ * @param last One past the last slot.
+ * @param col Column index to find.
+ * @return First slot with column at least col, or last if all are smaller.
+ */
 template <typename I>
 inline std::size_t lower_bound_slot(std::size_t first, std::size_t last,
                                     std::size_t col) {
@@ -85,6 +207,23 @@ inline std::size_t lower_bound_slot(std::size_t first, std::size_t last,
   return I::list[mid] < col ? lower_bound_slot<I>(mid + 1, last, col)
                             : lower_bound_slot<I>(first, mid, col);
 }
+/**
+ * @brief Looks up a coordinate in the CSR metadata of a sparse matrix.
+ *
+ * Binary search requires column indices sorted in ascending order within each
+ * row, as provided by the Python sparse matrix wrapper. The lookup uses only
+ * the CSR indices and row offsets.
+ *
+ * @tparam T Matrix element type.
+ * @tparam M Number of matrix rows.
+ * @tparam N Number of matrix columns.
+ * @tparam I Type containing the CSR column indices.
+ * @tparam P Type containing the CSR row offsets.
+ * @param i Zero-based row index.
+ * @param j Zero-based column index.
+ * @return Matching storage slot, or static_cast<std::size_t>(-1) for a
+ * structural zero.
+ */
 template <typename T, std::size_t M, std::size_t N, typename I, typename P>
 inline std::size_t
 stored_slot(const Base::Matrix::CompiledSparseMatrix<T, M, N, I, P> &,
@@ -93,6 +232,18 @@ stored_slot(const Base::Matrix::CompiledSparseMatrix<T, M, N, I, P> &,
   const auto slot = lower_bound_slot<I>(P::list[i], end, j);
   return slot < end && I::list[slot] == j ? slot : static_cast<std::size_t>(-1);
 }
+/**
+ * @brief Reads a logical entry of a sparse matrix.
+ *
+ * @tparam T Matrix element type.
+ * @tparam M Number of matrix rows.
+ * @tparam N Number of matrix columns.
+ * @tparam S Compile-time sparsity pattern.
+ * @param a Source sparse matrix.
+ * @param i Zero-based row index.
+ * @param j Zero-based column index.
+ * @return Stored entry at (i, j), or zero if the pattern omits that coordinate.
+ */
 template <typename T, std::size_t M, std::size_t N, typename S>
 inline T read(const Matrix<DefSparse, T, M, N, S> &a, std::size_t i,
               std::size_t j) {
@@ -102,12 +253,38 @@ inline T read(const Matrix<DefSparse, T, M, N, S> &a, std::size_t i,
              : static_cast<T>(a.matrix.values[slot]);
 }
 
-/** @brief Assign to a stored coordinate, leaving structural zeros intact. */
+/**
+ * @brief Assigns a logical coordinate of a dense matrix.
+ *
+ * The value is converted to the destination element type.
+ *
+ * @tparam T Matrix element type.
+ * @tparam M Number of matrix rows.
+ * @tparam N Number of matrix columns.
+ * @tparam V Source value type.
+ * @param a Destination dense matrix.
+ * @param i Zero-based row index.
+ * @param j Zero-based column index.
+ * @param v Value to store.
+ */
 template <typename T, std::size_t M, std::size_t N, typename V>
 inline void write(Matrix<DefDense, T, M, N, void> &a, std::size_t i,
                   std::size_t j, const V &v) {
   a.matrix.data[j][i] = static_cast<T>(v);
 }
+/**
+ * @brief Assigns a logical coordinate of a diagonal matrix.
+ *
+ * An off-diagonal coordinate has no storage and is skipped.
+ *
+ * @tparam T Element type.
+ * @tparam M Order of the diagonal matrix.
+ * @tparam V Source value type.
+ * @param a Destination diagonal matrix.
+ * @param i Zero-based row index.
+ * @param j Zero-based column index.
+ * @param v Value to store.
+ */
 template <typename T, std::size_t M, typename V>
 inline void write(Matrix<DefDiag, T, M, 1, void> &a, std::size_t i,
                   std::size_t j, const V &v) {
@@ -115,6 +292,21 @@ inline void write(Matrix<DefDiag, T, M, 1, void> &a, std::size_t i,
     a.matrix.data[i] = static_cast<T>(v);
   }
 }
+/**
+ * @brief Assigns a logical coordinate of a sparse matrix.
+ *
+ * Only entries present in the existing CSR pattern can be updated.
+ *
+ * @tparam T Matrix element type.
+ * @tparam M Number of matrix rows.
+ * @tparam N Number of matrix columns.
+ * @tparam S Compile-time sparsity pattern.
+ * @tparam V Source value type.
+ * @param a Destination sparse matrix.
+ * @param i Zero-based row index.
+ * @param j Zero-based column index.
+ * @param v Value to store.
+ */
 template <typename T, std::size_t M, std::size_t N, typename S, typename V>
 inline void write(Matrix<DefSparse, T, M, N, S> &a, std::size_t i,
                   std::size_t j, const V &v) {
@@ -128,8 +320,27 @@ inline void write(Matrix<DefSparse, T, M, N, S> &a, std::size_t i,
 /* Part matrix substitute */
 namespace PartMatrixOperation {
 
-/** @brief Copy a rectangular block in descending row and column order. */
+/**
+ * @brief Copies a rectangular submatrix into a fixed destination position.
+ *
+ * The shared traversal visits rows and columns in descending order, matching
+ * the coordinate recursion.
+ *
+ * @tparam R Starting row in the destination.
+ * @tparam C Starting column in the destination.
+ */
 template <std::size_t R, std::size_t C> struct SubstituteShared {
+  /**
+   * @brief Copies each source entry to the corresponding offset coordinate.
+   *
+   * Reads through the source storage accessor and writes through the
+   * destination accessor.
+   *
+   * @tparam All Destination matrix or block matrix type.
+   * @tparam Part Type of the submatrix to copy.
+   * @param out Destination containing the target rectangle.
+   * @param in Source of the entries to copy.
+   */
   template <typename All, typename Part>
   static void compute(All &out, const Part &in) {
     Base::Matrix::IndexRange::apply_matrix_reverse<Part::ROWS, Part::COLS>(

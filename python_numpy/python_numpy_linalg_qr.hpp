@@ -311,11 +311,31 @@ struct BackwardSubstitution_ColLoop<Upper_Triangular_Matrix_Type,
   }
 };
 
-/** @brief Large square QR factors store each row contiguously from its
- * diagonal. */
+/**
+ * @brief Selects the coordinate recursion for QR back substitution by default.
+ *
+ * A specialization enables shared traversal when the dimensions, scalar and
+ * upper-triangular CSR layout allow it.
+ *
+ * @tparam R Upper-triangular factor type.
+ * @tparam Out Solution matrix type.
+ * @tparam Enable Enables the specialization for supported storage types.
+ */
 template <typename R, typename Out, typename Enable = void>
 struct UseSharedBackSubstitution : std::false_type {};
 
+/**
+ * @brief Detects large QR solves with a canonical upper-triangular CSR factor.
+ *
+ * Both the column indices and the row offsets must match the upper-triangular
+ * layout, so the first stored entry in each row is its diagonal.
+ *
+ * @tparam T Arithmetic element type.
+ * @tparam N Order of the triangular factor.
+ * @tparam K Number of right-hand sides.
+ * @tparam Indices CSR column index type of the factor.
+ * @tparam Pointers CSR row offset type of the factor.
+ */
 template <typename T, std::size_t N, std::size_t K, typename Indices,
           typename Pointers>
 struct UseSharedBackSubstitution<
@@ -331,7 +351,22 @@ struct UseSharedBackSubstitution<
               std::is_same<Pointers, Base::Matrix::UpperTriangularCSRPointers<
                                          N, N>>::value> {};
 
-/** @brief Preserve the coordinate implementation for small or adapted matrices.
+/**
+ * @brief Applies the coordinate-based back substitution to a nonempty solution
+ * matrix.
+ *
+ * Processes right-hand sides from the first column to the last, solving each
+ * column from the bottom row up.
+ *
+ * @tparam R Upper-triangular factor type.
+ * @tparam In Right-hand-side matrix type.
+ * @tparam Out Solution matrix type.
+ * @tparam T Scalar type used for the diagonal divisor.
+ * @param r Upper-triangular factor.
+ * @param input Matrix of right-hand sides.
+ * @param out Destination for the solution columns.
+ * @param division_min Lower bound used to guard division by a small diagonal
+ * entry.
  */
 template <typename R, typename In, typename Out, typename T>
 inline typename std::enable_if<(Out::ROWS > 0 && Out::COLS > 0)>::type
@@ -341,12 +376,39 @@ substitute(const R &r, const In &input, Out &out, const T &division_min,
       r, input, out, division_min);
 }
 
-/** @brief An empty right-hand side has no coordinates to substitute. */
+/**
+ * @brief Terminates back substitution for a matrix with no solution entries.
+ *
+ * An empty row or column extent requires no reads or writes.
+ *
+ * @tparam R Upper-triangular factor type.
+ * @tparam In Right-hand-side matrix type.
+ * @tparam Out Solution matrix type.
+ * @tparam T Scalar type used for the diagonal divisor.
+ */
 template <typename R, typename In, typename Out, typename T>
 inline typename std::enable_if<(Out::ROWS == 0 || Out::COLS == 0)>::type
 substitute(const R &, const In &, Out &, const T &, std::false_type) {}
 
-/** @brief Visit RHS columns, descending rows, and ascending row contributions.
+/**
+ * @brief Performs back substitution using the contiguous entries of each
+ * upper-triangular CSR row.
+ *
+ * For each right-hand side, rows are solved from bottom to top. Off-diagonal
+ * terms use the same right-hand-side width condition and accumulation order as
+ * the coordinate kernel.
+ *
+ * @tparam T Arithmetic element type.
+ * @tparam N Order of the square factor.
+ * @tparam Indices CSR column index type.
+ * @tparam Pointers CSR row offset type.
+ * @tparam In Right-hand-side matrix type.
+ * @tparam K Number of right-hand sides.
+ * @param r Upper-triangular factor.
+ * @param input Matrix of right-hand sides.
+ * @param out Destination for the solution columns.
+ * @param division_min Lower bound used to guard division by a small diagonal
+ * entry.
  */
 template <typename T, std::size_t N, typename Indices, typename Pointers,
           typename In, std::size_t K>

@@ -15,15 +15,39 @@ namespace Base {
 namespace Matrix {
 namespace IndexRange {
 
-/** @brief Read a CSR column using its row and stored value offset. */
+/**
+ * @brief Resolves a CSR slot using the explicit column-index table.
+ *
+ * The primary template accepts arbitrary column order and repeated columns
+ * within a row.
+ *
+ * @tparam I CSR column-index type.
+ * @tparam P CSR row-pointer type.
+ */
 template <class I, class P> struct SparseColumns {
   static constexpr bool contiguous = false;
+  /**
+   * @brief Reads the stored column index at a CSR offset.
+   *
+   * @param slot Absolute offset in the column-index table.
+   * @return Zero-based column of the stored value.
+   */
   static constexpr std::size_t at(std::size_t, std::size_t slot, std::size_t) {
     return I::list[slot];
   }
 };
 
-/** @brief Use direct row-relative columns for canonical triangular storage. */
+/**
+ * @brief Resolves the stored columns of a compact triangular factor.
+ *
+ * Canonical row pointers place stored columns consecutively. Other pointer
+ * layouts use the explicit triangular index table.
+ *
+ * @tparam Upper True for the upper triangle, false for the lower triangle.
+ * @tparam M Number of rows.
+ * @tparam N Number of columns.
+ * @tparam P CSR row-pointer type to check against the triangular layout.
+ */
 template <bool Upper, std::size_t M, std::size_t N, class P>
 struct SparseColumns<
     TemplatesOperation::SparseDetail::TriangleIndices<Upper, M, N>, P> {
@@ -34,19 +58,39 @@ struct SparseColumns<
       typename TemplatesOperation::SparseDetail::TrianglePointers<Upper, N,
                                                                   Rows>::type;
   static constexpr bool contiguous = std::is_same<P, Canonical>::value;
+  /**
+   * @brief Finds the column of a stored triangular entry.
+   *
+   * @param row Zero-based row containing the slot.
+   * @param slot Absolute offset of the stored entry.
+   * @param start First CSR offset of this row.
+   * @return Zero-based column of the entry.
+   */
   static constexpr std::size_t at(std::size_t row, std::size_t slot,
                                   std::size_t start) {
     return contiguous ? Index::column(row, slot, start) : Index::list[slot];
   }
 };
 
-/** @brief Canonical full rows begin at column zero and contain every column
- * once. */
+/**
+ * @brief Computes columns directly for full, contiguous CSR rows.
+ *
+ * @tparam Slots Total number of stored entries.
+ * @tparam Width Number of columns per row.
+ * @tparam Pointers Number of offsets in the row-pointer table.
+ */
 template <std::size_t Slots, std::size_t Width, std::size_t Pointers>
 struct SparseColumns<
     TemplatesOperation::SparseDetail::UniformCSR<Slots, Width, false>,
     TemplatesOperation::SparseDetail::UniformCSR<Pointers, Width, true>> {
   static constexpr bool contiguous = true;
+  /**
+   * @brief Maps a storage offset to its position in a full row.
+   *
+   * @param slot Absolute offset of the stored entry.
+   * @param start First CSR offset of its row.
+   * @return Zero-based column within the row.
+   */
   static constexpr std::size_t at(std::size_t, std::size_t slot,
                                   std::size_t start) {
     return slot - start;
@@ -69,11 +113,16 @@ template <typename T> struct UsePack<Complex<T>> : IsBuiltinScalar<T> {};
 /** @brief Maximum number of indices expanded in a single range leaf. */
 constexpr std::size_t MAX_LEAF_SIZE = 8;
 
-/** @brief Share short index packs when coordinate templates grow too large.
+/**
+ * @brief Selects a shared index traversal for large fixed dimensions.
  *
- * Conventional mode retains the original coordinate-template traversal.
- * Otherwise limit both recursion depth and the total number of coordinates.
- * Division keeps the work estimate valid even for large size_t arguments.
+ * Conventional-template mode retains the coordinate recursion. Otherwise a
+ * nonempty traversal qualifies if an extent reaches 256 or the total work
+ * exceeds 4096. Division tests the product bound without size_t overflow.
+ *
+ * @tparam M First traversal extent.
+ * @tparam N Second traversal extent, or one for a vector.
+ * @tparam K Third extent, such as the inner dimension of a product.
  */
 template <std::size_t M, std::size_t N = 1, std::size_t K = 1>
 #ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
@@ -87,7 +136,17 @@ struct UseSharedTraversal
 };
 #endif
 
-/** @brief Selects a shared kernel for large arithmetic inputs. */
+/**
+ * @brief Selects the shared kernel for eligible element types and sufficiently
+ * large shapes.
+ *
+ * @tparam T Element type used to select index-pack support.
+ * @tparam M First traversal extent.
+ * @tparam N Second traversal extent.
+ * @tparam K Third traversal extent.
+ * @tparam Shared Kernel using shared index ranges.
+ * @tparam Conventional Kernel using the original coordinate traversal.
+ */
 template <typename T, std::size_t M, std::size_t N, std::size_t K,
           typename Shared, typename Conventional>
 using SelectTraversal =
@@ -121,9 +180,13 @@ struct UseArithmeticPack
 /**
  * @brief Selects shared packs for dense addition, subtraction and negation.
  *
- * Keeping float coordinates fixed for vectors through length 256 and other
- * shapes through 64 elements avoids range-call overhead on the Cortex-M4F.
- * Test the area by division so even very large dimensions cannot overflow.
+ * Float vectors through length 256 and other nonempty float shapes through 64
+ * elements retain fixed coordinates to avoid range-call overhead on the
+ * Cortex-M4F. The area test uses division to avoid overflow.
+ *
+ * @tparam T Scalar type of the matrix or vector elements.
+ * @tparam M Number of rows.
+ * @tparam N Number of columns.
  */
 template <typename T, std::size_t M, std::size_t N>
 struct UseElementwisePack
@@ -187,8 +250,14 @@ inline void apply(const Function &function) {
   Range<Count>::run(0, function);
 }
 
-/** @brief Visits rows and columns in the descending order of coordinate
- * kernels. */
+/**
+ * @brief Visits every coordinate in descending row and column order.
+ *
+ * @tparam Rows Number of rows.
+ * @tparam Cols Number of columns.
+ * @tparam Function Callable taking a row and a column index.
+ * @param function Operation invoked once for each coordinate.
+ */
 template <std::size_t Rows, std::size_t Cols, typename Function>
 inline void apply_matrix_reverse(const Function &function) {
   apply<Rows>([&](std::size_t row) {
@@ -197,7 +266,16 @@ inline void apply_matrix_reverse(const Function &function) {
   });
 }
 
-/** @brief Rebuilds a coordinate kernel's product[k] + previous reduction. */
+/**
+ * @brief Reduces indexed terms in the addition order of the coordinate kernel.
+ *
+ * @tparam T Accumulator and result type.
+ * @tparam Count Number of terms, at least one.
+ * @tparam Term Callable returning the term for a given index.
+ * @param term Operation that produces each value to accumulate.
+ * @return The first term followed by successive additions of term(k) to the
+ * previous sum.
+ */
 template <typename T, std::size_t Count, typename Term>
 inline T sum_products(const Term &term) {
   T sum = static_cast<T>(term(0));
@@ -206,8 +284,24 @@ inline T sum_products(const Term &term) {
   return sum;
 }
 
-/** @brief Expand a variable length as fixed power-of-two blocks, in order. */
+/**
+ * @brief Decomposes a run of indices into descending powers of two.
+ *
+ * Each fitting block visits its indices in ascending order. Smaller blocks
+ * cover the remainder.
+ *
+ * @tparam Block Largest power-of-two block considered at this step.
+ */
 template <std::size_t Block> struct Prefix {
+  /**
+   * @brief Emits the next block when it fits and continues with half-sized
+   * blocks.
+   *
+   * @tparam Function Type of the callable invoked for each index.
+   * @param first First index still to visit.
+   * @param count Number of indices still to visit.
+   * @param f Operation to apply to each emitted index.
+   */
   template <class Function>
   static void run(std::size_t first, std::size_t count, const Function &f) {
     if (count >= Block) {
@@ -219,23 +313,53 @@ template <std::size_t Block> struct Prefix {
   }
 };
 
+/**
+ * @brief Terminates the prefix traversal after the unit block.
+ */
 template <> struct Prefix<0> {
+  /**
+   * @brief Completes a prefix traversal without invoking the callback.
+   *
+   * @tparam Function Type of the callable invoked for each index.
+   */
   template <class Function>
   static void run(std::size_t, std::size_t, const Function &) {}
 };
 
+/**
+ * @brief Finds the largest power of two that fits in the capacity.
+ *
+ * @param capacity Maximum number of elements a range can contain.
+ * @return The power-of-two block size, or zero for an empty capacity.
+ */
 constexpr std::size_t largest_block(std::size_t capacity) {
   return capacity < 2 ? capacity : 2 * largest_block(capacity / 2);
 }
 
-/** @brief Visit count entries starting at first, where count <= Capacity. */
+/**
+ * @brief Applies a callable to a runtime subrange within a fixed capacity.
+ *
+ * @tparam Capacity Compile-time upper bound on count.
+ * @tparam Function Type of the callable invoked for each index.
+ * @param first First index passed to the callable.
+ * @param count Number of consecutive indices to visit, at most Capacity.
+ * @param f Operation called in ascending index order.
+ */
 template <std::size_t Capacity, class Function>
 inline void apply_span(std::size_t first, std::size_t count,
                        const Function &f) {
   Prefix<largest_block(Capacity)>::run(first, count, f);
 }
 
-/** @brief Copies the first Count elements of a large column in bounded packs.
+/**
+ * @brief Copies a long column in bounded index packs.
+ *
+ * @tparam T Element type used for traversal selection.
+ * @tparam Count Number of elements to copy.
+ * @tparam Source Type of the readable column.
+ * @tparam Destination Type of the writable column.
+ * @param source Input column containing at least Count entries.
+ * @param destination Column receiving the first Count entries.
  */
 template <typename T, std::size_t Count, typename Source, typename Destination>
 inline typename std::enable_if<UsePack<T>::value &&
@@ -244,7 +368,16 @@ copy_column(const Source &source, Destination &destination) {
   apply<Count>([&](std::size_t i) { destination[i] = source[i]; });
 }
 
-/** @brief Preserves the original copy operation for short columns. */
+/**
+ * @brief Copies a column with the original fixed-range copy operation.
+ *
+ * @tparam T Element type used for traversal selection.
+ * @tparam Count Number of elements to copy.
+ * @tparam Source Type of the readable column.
+ * @tparam Destination Type of the writable column.
+ * @param source Input column containing at least Count entries.
+ * @param destination Column receiving the first Count entries.
+ */
 template <typename T, std::size_t Count, typename Source, typename Destination>
 inline typename std::enable_if<!(UsePack<T>::value &&
                                  UseSharedTraversal<Count>::value)>::type
