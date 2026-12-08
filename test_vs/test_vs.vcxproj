@@ -139,7 +139,6 @@
     <ClInclude Include="..\base_matrix\base_matrix_compiled_sparse_reduced_template.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_complex.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_concatenate.hpp" />
-    <ClInclude Include="..\base_matrix\base_matrix_convolve.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_diagonal.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_eigen_solver.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_inverse.hpp" />
