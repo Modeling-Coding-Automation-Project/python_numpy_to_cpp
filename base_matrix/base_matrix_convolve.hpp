@@ -18,11 +18,10 @@
 
 #include "base_matrix_compiled_sparse.hpp"
 #include "base_matrix_compiled_sparse_operation.hpp"
+#include "base_matrix_index_range.hpp"
 #include "base_matrix_matrix.hpp"
 
-#include <cstddef>
 #include <type_traits>
-#include <utility>
 
 namespace Base {
 namespace Matrix {
@@ -247,6 +246,26 @@ struct ConvolveOutputs<IsRow, OutputLength, OutputLength, Start, LengthA,
   }
 };
 
+/** @brief Expand only the overlapping input interval, in increasing input
+ * order. */
+template <bool Row, std::size_t Outputs, std::size_t Start, std::size_t LengthA,
+          std::size_t LengthB, typename T>
+struct SharedConvolution {
+  template <class A, class B, class Out>
+  static void compute(const A &a, const B &b, Out &out) {
+    IndexRange::apply<Outputs>([&](std::size_t i) {
+      const auto k = Start + i;
+      const auto first = k < LengthB ? 0 : k - LengthB + 1;
+      const auto end = k < LengthA ? k + 1 : LengthA;
+      T sum = static_cast<T>(0);
+      IndexRange::apply_span<LengthA>(first, end - first, [&](std::size_t j) {
+        sum += get_element(a, j, Row) * get_element(b, k - j, Row);
+      });
+      out(Row ? 0 : i, Row ? i : 0) = sum;
+    });
+  }
+};
+
 /**
  * @brief Implementation of the full convolution operation.
  *
@@ -296,8 +315,14 @@ inline auto convolve_impl(const A &a, const B &b)
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-  ConvolveOutputs<IsRow, 0, OutputLength, Start, LengthA, LengthB, A, B,
-                  decltype(result), ResultValue>::compute(a, b, result);
+  using Conventional =
+      ConvolveOutputs<IsRow, 0, OutputLength, Start, LengthA, LengthB, A, B,
+                      decltype(result), ResultValue>;
+  using Shared = SharedConvolution<IsRow, OutputLength, Start, LengthA, LengthB,
+                                   ResultValue>;
+  using Kernel = IndexRange::SelectTraversal<ResultValue, OutputLength, LengthA,
+                                             1, Shared, Conventional>;
+  Kernel::compute(a, b, result);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 

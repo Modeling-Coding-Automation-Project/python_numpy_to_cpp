@@ -28,7 +28,6 @@
 #include "base_matrix_vector.hpp"
 
 #include <array>
-#include <cstddef>
 #include <initializer_list>
 #include <utility>
 #include <vector>
@@ -128,6 +127,14 @@ public:
 
   /* Function */
 
+  /** @brief Shared index-pack implementation for large storage. */
+  struct SharedFull {
+    template <typename U, std::size_t O>
+    static void compute(DiagMatrix<U, O> &Full, const U &value) {
+      IndexRange::apply<O>([&](std::size_t i) { Full[i] = value; });
+    }
+  };
+
   /**
    * @brief Creates and returns an identity diagonal matrix.
    *
@@ -167,7 +174,9 @@ public:
   template <typename U, std::size_t O>
   static inline void COMPILED_DIAG_MATRIX_FULL(DiagMatrix<U, O> &Full,
                                                const U &value) {
-    DiagMatrixFull<U, O, O - 1>::compute(Full, value);
+    using Kernel = IndexRange::SelectTraversal<U, O, 1, 1, SharedFull,
+                                               DiagMatrixFull<U, O, O - 1>>;
+    Kernel::compute(Full, value);
   }
 
   /**
@@ -637,6 +646,15 @@ template <typename T, std::size_t M> struct Loop<T, M, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M>
+  static void compute(const DiagMatrix<T, M> &A, DiagMatrix<T, M> &result) {
+    IndexRange::apply<M>(
+        [&](std::size_t i) { result[i] = static_cast<T>(-A[i]); });
+  }
+};
+
 /**
  * @brief Computes the element-wise negation of a diagonal matrix.
  *
@@ -648,7 +666,9 @@ template <typename T, std::size_t M> struct Loop<T, M, 0> {
  */
 template <typename T, std::size_t M>
 inline void compute(const DiagMatrix<T, M> &A, DiagMatrix<T, M> &result) {
-  Loop<T, M, M - 1>::compute(A, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, 1, 1, Shared, Loop<T, M, M - 1>>;
+  Kernel::compute(A, result);
 }
 
 } // namespace DiagMatrixMinus
@@ -1019,6 +1039,16 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M>
+  static void compute(const DiagMatrix<T, M> &mat, const T scalar,
+                      DiagMatrix<T, M> &result) {
+    IndexRange::apply<M>(
+        [&](std::size_t i) { result[i] = static_cast<T>(mat[i] * scalar); });
+  }
+};
+
 /**
  * @brief Computes the element-wise multiplication of a diagonal matrix by a
  * scalar.
@@ -1034,7 +1064,9 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
 template <typename T, std::size_t M>
 inline void compute(const DiagMatrix<T, M> &mat, const T &scalar,
                     DiagMatrix<T, M> &result) {
-  Core<T, M, M - 1>::compute(mat, scalar, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, 1, 1, Shared, Core<T, M, M - 1>>;
+  Kernel::compute(mat, scalar, result);
 }
 
 } // namespace DiagMatrixMultiplyScalar
@@ -1140,6 +1172,16 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M>
+  static void compute(const DiagMatrix<T, M> &A, const Vector<T, M> &vec,
+                      Vector<T, M> &result) {
+    IndexRange::apply<M>(
+        [&](std::size_t i) { result[i] = static_cast<T>(A[i] * vec[i]); });
+  }
+};
+
 /**
  * @brief Computes the multiplication of a diagonal matrix with a vector.
  *
@@ -1154,7 +1196,9 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
 template <typename T, std::size_t M>
 inline void compute(const DiagMatrix<T, M> &A, const Vector<T, M> &vec,
                     Vector<T, M> &result) {
-  Core<T, M, M - 1>::compute(A, vec, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, 1, 1, Shared, Core<T, M, M - 1>>;
+  Kernel::compute(A, vec, result);
 }
 
 } // namespace DiagMatrixMultiplyVector
@@ -1643,6 +1687,14 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
   static T compute(const DiagMatrix<T, M> &A) { return A[0]; }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M>
+  static T compute(const DiagMatrix<T, M> &A) {
+    return IndexRange::sum_products<T, M>([&](std::size_t k) { return A[k]; });
+  }
+};
+
 /**
  * @brief Computes the trace of a diagonal matrix.
  *
@@ -1654,7 +1706,9 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
  */
 template <typename T, std::size_t M>
 inline T compute(const DiagMatrix<T, M> &A) {
-  return Core<T, M, M - 1>::compute(A);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, 1, 1, Shared, Core<T, M, M - 1>>;
+  return Kernel::compute(A);
 }
 
 } // namespace DiagMatrixTrace
@@ -1726,6 +1780,14 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M>
+  static void assign(Matrix<T, M, M> &result, const DiagMatrix<T, M> &A) {
+    IndexRange::apply<M>([&](std::size_t i) { result(i, i) = A[i]; });
+  }
+};
+
 /**
  * @brief Computes the dense matrix representation of a diagonal matrix.
  *
@@ -1738,7 +1800,9 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
  */
 template <typename T, std::size_t M>
 inline void compute(const DiagMatrix<T, M> &A, Matrix<T, M, M> &result) {
-  Core<T, M, M - 1>::assign(result, A);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, 1, 1, Shared, Core<T, M, M - 1>>;
+  Kernel::assign(result, A);
 }
 
 } // namespace DiagMatrixToDense
@@ -1817,6 +1881,18 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M>
+  static void compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
+                      DiagMatrix<T, M> &result, const T division_min) {
+    IndexRange::apply<M>([&](std::size_t i) {
+      result[i] = static_cast<T>(
+          A[i] / Base::Utility::avoid_zero_divide(B[i], division_min));
+    });
+  }
+};
+
 /**
  * @brief Computes the element-wise division of two diagonal matrices.
  *
@@ -1831,7 +1907,9 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
 template <typename T, std::size_t M>
 inline void compute(const DiagMatrix<T, M> &A, const DiagMatrix<T, M> &B,
                     DiagMatrix<T, M> &result, const T division_min) {
-  Core<T, M, M - 1>::compute(A, B, result, division_min);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, 1, 1, Shared, Core<T, M, M - 1>>;
+  Kernel::compute(A, B, result, division_min);
 }
 
 } // namespace DiagMatrixDivideDiagMatrix
@@ -1988,6 +2066,21 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M, std::size_t N>
+  static void compute(const DiagMatrix<T, M> &A, const Matrix<T, M, N> &B,
+                      Matrix<T, M, N> &result, T division_min) {
+    IndexRange::apply<M>([&](std::size_t i) {
+      const Detail::RepeatedDivision<T> divide_by_diagonal(
+          Base::Utility::avoid_zero_divide(A[i], division_min));
+      IndexRange::apply<N>([&](std::size_t j) {
+        result(i, j) = divide_by_diagonal.apply(B(i, j));
+      });
+    });
+  }
+};
+
 /**
  * @brief Computes the element-wise division of a dense matrix by a diagonal
  * matrix.
@@ -2004,7 +2097,9 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
 template <typename T, std::size_t M, std::size_t N>
 inline void compute(const DiagMatrix<T, M> &A, const Matrix<T, M, N> &B,
                     Matrix<T, M, N> &result, T division_min) {
-  Column<T, M, N, M - 1>::compute(A, B, result, division_min);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, N, 1, Shared, Column<T, M, N, M - 1>>;
+  Kernel::compute(A, B, result, division_min);
 }
 
 } // namespace DiagMatrixInverseMultiplyMatrix
@@ -2122,6 +2217,16 @@ struct DiagMatrixRealToComplexLoop<T, M, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M>
+  static void compute(const DiagMatrix<T, M> &From_matrix,
+                      DiagMatrix<Complex<T>, M> &To_matrix) {
+    IndexRange::apply<M>(
+        [&](std::size_t i) { To_matrix[i].real = From_matrix[i]; });
+  }
+};
+
 /**
  * @brief Converts a real diagonal matrix to a complex diagonal matrix.
  *
@@ -2135,7 +2240,10 @@ struct DiagMatrixRealToComplexLoop<T, M, 0> {
 template <typename T, std::size_t M>
 inline void compute(const DiagMatrix<T, M> &From_matrix,
                     DiagMatrix<Complex<T>, M> &To_matrix) {
-  DiagMatrixRealToComplexLoop<T, M, M - 1>::compute(From_matrix, To_matrix);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, 1, 1, Shared,
+                                  DiagMatrixRealToComplexLoop<T, M, M - 1>>;
+  Kernel::compute(From_matrix, To_matrix);
 }
 
 } // namespace DiagMatrixRealToComplex
@@ -2214,6 +2322,16 @@ template <typename T, std::size_t M> struct Loop<T, M, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M>
+  static void compute(const DiagMatrix<Complex<T>, M> &From_matrix,
+                      DiagMatrix<T, M> &To_matrix) {
+    IndexRange::apply<M>(
+        [&](std::size_t i) { To_matrix[i] = From_matrix[i].real; });
+  }
+};
+
 /**
  * @brief Extracts the real part of a complex diagonal matrix and stores it in a
  * real diagonal matrix.
@@ -2228,7 +2346,9 @@ template <typename T, std::size_t M> struct Loop<T, M, 0> {
 template <typename T, std::size_t M>
 inline void compute(const DiagMatrix<Complex<T>, M> &From_matrix,
                     DiagMatrix<T, M> &To_matrix) {
-  Loop<T, M, M - 1>::compute(From_matrix, To_matrix);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, 1, 1, Shared, Loop<T, M, M - 1>>;
+  Kernel::compute(From_matrix, To_matrix);
 }
 
 } // namespace GetRealDiagMatrixFromComplex
@@ -2306,6 +2426,16 @@ template <typename T, std::size_t M> struct Loop<T, M, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M>
+  static void compute(const DiagMatrix<Complex<T>, M> &From_matrix,
+                      DiagMatrix<T, M> &To_matrix) {
+    IndexRange::apply<M>(
+        [&](std::size_t i) { To_matrix[i] = From_matrix[i].imag; });
+  }
+};
+
 /**
  * @brief Extracts the imaginary part of a complex diagonal matrix and stores it
  * in a real diagonal matrix.
@@ -2320,7 +2450,9 @@ template <typename T, std::size_t M> struct Loop<T, M, 0> {
 template <typename T, std::size_t M>
 inline void compute(const DiagMatrix<Complex<T>, M> &From_matrix,
                     DiagMatrix<T, M> &To_matrix) {
-  Loop<T, M, M - 1>::compute(From_matrix, To_matrix);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, 1, 1, Shared, Loop<T, M, M - 1>>;
+  Kernel::compute(From_matrix, To_matrix);
 }
 
 } // namespace GetImagDiagMatrixFromComplex

@@ -29,7 +29,6 @@
 #include "base_utility.hpp"
 
 #include <array>
-#include <cstddef>
 #include <initializer_list>
 #include <tuple>
 #include <type_traits>
@@ -129,7 +128,7 @@ public:
   }
 
   Matrix(const std::array<T, M> &input) : data{} {
-    Base::Utility::copy<T, 0, M, 0, M, M>(input, this->data[0]);
+    IndexRange::copy_column<T, M>(input, this->data[0]);
   }
 
   Matrix(T input[][N]) : data{} {
@@ -202,6 +201,15 @@ public:
     }
   };
 
+  /** @brief Shared index-pack implementation for large storage. */
+  struct SharedIdentity {
+    template <typename U, std::size_t P>
+    static void compute(Matrix<U, P, P> &identity) {
+      IndexRange::apply<P>(
+          [&](std::size_t i) { identity(i, i) = static_cast<U>(1); });
+    }
+  };
+
   /**
    * @brief Constructs an identity matrix of size P x P.
    *
@@ -214,7 +222,9 @@ public:
    */
   template <typename U, std::size_t P>
   static inline void COMPILED_MATRIX_IDENTITY(Matrix<U, P, P> &identity) {
-    CreateIdentityCore<U, P, P - 1>::compute(identity);
+    using Kernel = IndexRange::SelectTraversal<U, P, 1, 1, SharedIdentity,
+                                               CreateIdentityCore<U, P, P - 1>>;
+    Kernel::compute(identity);
   }
 
   /**
@@ -317,6 +327,15 @@ public:
     }
   };
 
+  /** @brief Shared index-pack implementation for large storage. */
+  struct SharedFull {
+    template <typename U, std::size_t O, std::size_t P>
+    static void compute(Matrix<U, O, P> &Full, const U &value) {
+      IndexRange::apply_matrix_reverse<O, P>(
+          [&](std::size_t i, std::size_t j) { Full(i, j) = value; });
+    }
+  };
+
   /**
    * @brief Constructs a full matrix of size O x P with all elements set to a
    * specified value.
@@ -333,7 +352,9 @@ public:
   template <typename U, std::size_t O, std::size_t P>
   static inline void COMPILED_MATRIX_FULL(Matrix<U, O, P> &Full,
                                           const U &value) {
-    MatrixFullRow<U, O, P, O - 1>::compute(Full, value);
+    using Kernel = IndexRange::SelectTraversal<U, O, P, 1, SharedFull,
+                                               MatrixFullRow<U, O, P, O - 1>>;
+    Kernel::compute(Full, value);
   }
 
   /**
@@ -436,7 +457,7 @@ public:
       row = M - 1;
     }
 
-    Base::Utility::copy<T, 0, M, 0, M, M>(this->data[row], result.data);
+    IndexRange::copy_column<T, M>(this->data[row], result.data);
 
     return result;
   }
@@ -583,7 +604,7 @@ public:
 
     Vector<T, M> result;
 
-    Base::Utility::copy<T, 0, M, 0, M, M>(this->data[row], result.data);
+    IndexRange::copy_column<T, M>(this->data[row], result.data);
 
     return result;
   }
@@ -603,7 +624,7 @@ public:
       row = N - 1;
     }
 
-    Base::Utility::copy<T, 0, M, 0, M, M>(row_vector.data, this->data[row]);
+    IndexRange::copy_column<T, M>(row_vector.data, this->data[row]);
   }
 
   /**
@@ -735,6 +756,20 @@ template <typename T, std::size_t M, std::size_t N> struct Core<T, M, N, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M, std::size_t N>
+  static void compute(std::size_t row_1, std::size_t row_2,
+                      Matrix<T, M, N> &mat, T temp) {
+    IndexRange::apply<N>([&](std::size_t offset) {
+      const auto i = N - 1 - offset;
+      temp = mat.data[i][row_1];
+      mat.data[i][row_1] = mat.data[i][row_2];
+      mat.data[i][row_2] = temp;
+    });
+  }
+};
+
 /**
  * @brief Computes the column swap operation for a matrix.
  *
@@ -752,7 +787,9 @@ template <typename T, std::size_t M, std::size_t N> struct Core<T, M, N, 0> {
 template <typename T, std::size_t M, std::size_t N>
 inline void compute(std::size_t row_1, std::size_t row_2, Matrix<T, M, N> &mat,
                     T &temp) {
-  Core<T, M, N, N - 1>::compute(row_1, row_2, mat, temp);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared, Core<T, M, N, N - 1>>;
+  Kernel::compute(row_1, row_2, mat, temp);
 }
 
 } // namespace MatrixSwapRows
@@ -827,9 +864,9 @@ inline void matrix_col_swap(std::size_t col_1, std::size_t col_2,
     col_2 = N - 1;
   }
 
-  Base::Utility::copy<T, 0, M, 0, M, M>(mat(col_1), temp_vec.data);
-  Base::Utility::copy<T, 0, M, 0, M, M>(mat(col_2), mat(col_1));
-  Base::Utility::copy<T, 0, M, 0, M, M>(temp_vec.data, mat(col_2));
+  IndexRange::copy_column<T, M>(mat(col_1), temp_vec.data);
+  IndexRange::copy_column<T, M>(mat(col_2), mat(col_1));
+  IndexRange::copy_column<T, M>(temp_vec.data, mat(col_2));
 }
 
 /* Trace */
@@ -872,6 +909,15 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M, std::size_t N>
+  static T compute(const Matrix<T, M, N> &mat) {
+    return IndexRange::sum_products<T, N>(
+        [&](std::size_t k) { return mat(k, k); });
+  }
+};
+
 /**
  * @brief Computes the trace of a square matrix.
  *
@@ -886,7 +932,9 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
  */
 template <typename T, std::size_t M, std::size_t N>
 inline T compute(const Matrix<T, M, N> &mat) {
-  return Core<T, N, N - 1>::compute(mat);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared, Core<T, N, N - 1>>;
+  return Kernel::compute(mat);
 }
 
 } // namespace MatrixTrace
@@ -1060,7 +1108,7 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
  */
 template <typename T, std::size_t M, std::size_t N>
 inline typename std::enable_if<
-    !IndexRange::UseArithmeticPack<T, M, N>::value>::type
+    !IndexRange::UseElementwisePack<T, M, N>::value>::type
 compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
         Matrix<T, M, N> &result) {
   Column<T, M, N, M - 1>::compute(A, B, result);
@@ -1068,10 +1116,10 @@ compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
 
 /** @brief Adds corresponding entries with a shared column-wise pack. */
 template <typename T, std::size_t M, std::size_t N>
-inline
-    typename std::enable_if<IndexRange::UseArithmeticPack<T, M, N>::value>::type
-    compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
-            Matrix<T, M, N> &result) {
+inline typename std::enable_if<
+    IndexRange::UseElementwisePack<T, M, N>::value>::type
+compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
+        Matrix<T, M, N> &result) {
   MatrixElementwise::compute(A, B, result, [](const T &left, const T &right) {
     return static_cast<T>(left + right);
   });
@@ -1233,7 +1281,7 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
  */
 template <typename T, std::size_t M, std::size_t N>
 inline typename std::enable_if<
-    !IndexRange::UseArithmeticPack<T, M, N>::value>::type
+    !IndexRange::UseElementwisePack<T, M, N>::value>::type
 compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
         Matrix<T, M, N> &result) {
   Column<T, M, N, M - 1>::compute(A, B, result);
@@ -1241,10 +1289,10 @@ compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
 
 /** @brief Subtracts corresponding entries with a shared column-wise pack. */
 template <typename T, std::size_t M, std::size_t N>
-inline
-    typename std::enable_if<IndexRange::UseArithmeticPack<T, M, N>::value>::type
-    compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
-            Matrix<T, M, N> &result) {
+inline typename std::enable_if<
+    IndexRange::UseElementwisePack<T, M, N>::value>::type
+compute(const Matrix<T, M, N> &A, const Matrix<T, M, N> &B,
+        Matrix<T, M, N> &result) {
   MatrixElementwise::compute(A, B, result, [](const T &left, const T &right) {
     return static_cast<T>(left - right);
   });
@@ -1395,16 +1443,16 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
  */
 template <typename T, std::size_t M, std::size_t N>
 inline typename std::enable_if<
-    !IndexRange::UseArithmeticPack<T, M, N>::value>::type
+    !IndexRange::UseElementwisePack<T, M, N>::value>::type
 compute(const Matrix<T, M, N> &A, Matrix<T, M, N> &result) {
   Column<T, M, N, M - 1>::compute(A, result);
 }
 
 /** @brief Negates each dense entry with bounded packs of contiguous rows. */
 template <typename T, std::size_t M, std::size_t N>
-inline
-    typename std::enable_if<IndexRange::UseArithmeticPack<T, M, N>::value>::type
-    compute(const Matrix<T, M, N> &A, Matrix<T, M, N> &result) {
+inline typename std::enable_if<
+    IndexRange::UseElementwisePack<T, M, N>::value>::type
+compute(const Matrix<T, M, N> &A, Matrix<T, M, N> &result) {
   IndexRange::apply<N>([&](std::size_t j) {
     IndexRange::apply<M>([&](std::size_t i) {
       result.data[j][i] = static_cast<T>(-A.data[j][i]);
@@ -1557,6 +1605,17 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M, std::size_t N>
+  static void compute(const T &scalar, const Matrix<T, M, N> &mat,
+                      Matrix<T, M, N> &result) {
+    IndexRange::apply_matrix_reverse<M, N>([&](std::size_t i, std::size_t j) {
+      result(i, j) = static_cast<T>(scalar * mat(i, j));
+    });
+  }
+};
+
 /**
  * @brief Computes the product of a scalar and a matrix.
  *
@@ -1573,7 +1632,9 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
 template <typename T, std::size_t M, std::size_t N>
 inline void compute(const T &scalar, const Matrix<T, M, N> &mat,
                     Matrix<T, M, N> &result) {
-  Column<T, M, N, M - 1>::compute(scalar, mat, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, N, 1, Shared, Column<T, M, N, M - 1>>;
+  Kernel::compute(scalar, mat, result);
 }
 
 } // namespace MatrixMultiplyScalar
@@ -1732,6 +1793,19 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M, std::size_t N>
+  static void compute(const Matrix<T, M, N> &mat, const Vector<T, N> &vec,
+                      Vector<T, M> &result) {
+    IndexRange::apply<M>([&](std::size_t offset) {
+      const auto i = M - 1 - offset;
+      result[i] = IndexRange::sum_products<T, N>(
+          [&](std::size_t k) { return mat(i, k) * vec[k]; });
+    });
+  }
+};
+
 /**
  * @brief Computes the product of a matrix and a vector.
  *
@@ -1749,7 +1823,9 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
 template <typename T, std::size_t M, std::size_t N>
 inline void compute(const Matrix<T, M, N> &mat, const Vector<T, N> &vec,
                     Vector<T, M> &result) {
-  Column<T, M, N, M - 1>::compute(mat, vec, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, N, 1, Shared, Column<T, M, N, M - 1>>;
+  Kernel::compute(mat, vec, result);
 }
 
 } // namespace MatrixMultiplyVector
@@ -1892,6 +1968,17 @@ template <typename T, std::size_t L, std::size_t N> struct Row<T, L, N, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t L, std::size_t N>
+  static void compute(const Vector<T, L> &vec, const Matrix<T, 1, N> &mat,
+                      Matrix<T, L, N> &result) {
+    IndexRange::apply_matrix_reverse<N, L>([&](std::size_t j, std::size_t i) {
+      result(i, j) = static_cast<T>(vec[i] * mat(0, j));
+    });
+  }
+};
+
 /**
  * @brief Computes the product of a vector and a matrix.
  *
@@ -1910,7 +1997,9 @@ template <typename T, std::size_t L, std::size_t N> struct Row<T, L, N, 0> {
 template <typename T, std::size_t L, std::size_t M, std::size_t N>
 inline void compute(const Vector<T, L> &vec, const Matrix<T, M, N> &mat,
                     Matrix<T, L, N> &result) {
-  Row<T, L, N, N - 1>::compute(vec, mat, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, L, N, 1, Shared, Row<T, L, N, N - 1>>;
+  Kernel::compute(vec, mat, result);
 }
 
 } // namespace VectorMultiplyMatrix
@@ -2052,6 +2141,19 @@ template <typename T, std::size_t M, std::size_t N> struct Row<T, M, N, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M, std::size_t N>
+  static void compute(const ColVector<T, M> &vec, const Matrix<T, M, N> &mat,
+                      ColVector<T, N> &result) {
+    IndexRange::apply<N>([&](std::size_t offset) {
+      const auto i = N - 1 - offset;
+      result[i] = IndexRange::sum_products<T, M>(
+          [&](std::size_t k) { return vec[k] * mat(k, i); });
+    });
+  }
+};
+
 /**
  * @brief Computes the product of a column vector and a matrix.
  *
@@ -2069,7 +2171,9 @@ template <typename T, std::size_t M, std::size_t N> struct Row<T, M, N, 0> {
 template <typename T, std::size_t M, std::size_t N>
 inline void compute(const ColVector<T, M> &vec, const Matrix<T, M, N> &mat,
                     ColVector<T, N> &result) {
-  Row<T, M, N, N - 1>::compute(vec, mat, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, N, 1, Shared, Row<T, M, N, N - 1>>;
+  Kernel::compute(vec, mat, result);
 }
 
 } // namespace ColumnVectorMultiplyMatrix
@@ -2473,6 +2577,15 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M, std::size_t N>
+  static void compute(const Matrix<T, M, N> &A, Matrix<T, N, M> &result) {
+    IndexRange::apply_matrix_reverse<M, N>(
+        [&](std::size_t i, std::size_t j) { result(j, i) = A(i, j); });
+  }
+};
+
 /**
  * @brief Computes the transpose of a matrix.
  *
@@ -2488,7 +2601,9 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
  */
 template <typename T, std::size_t M, std::size_t N>
 inline void compute(const Matrix<T, M, N> &A, Matrix<T, N, M> &result) {
-  Column<T, M, N, M - 1>::compute(A, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, N, 1, Shared, Column<T, M, N, M - 1>>;
+  Kernel::compute(A, result);
 }
 
 } // namespace MatrixTranspose
@@ -2721,6 +2836,25 @@ struct Column<T, M, K, N, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M, std::size_t K, std::size_t N>
+  static void compute(const Matrix<T, M, K> &A, const Matrix<T, K, N> &B,
+                      Matrix<T, M, N> &result) {
+    IndexRange::apply_matrix_reverse<M, N>([&](std::size_t i, std::size_t j) {
+      T sum = static_cast<T>(0);
+      IndexRange::apply<K>([&](std::size_t k) {
+        if (k == i) {
+          sum = static_cast<T>(A(i, k) * B(k, j));
+        } else if (k > i) {
+          sum = static_cast<T>(A(i, k) * B(k, j) + sum);
+        }
+      });
+      result(i, j) = sum;
+    });
+  }
+};
+
 /**
  * @brief Computes the product of two matrices for upper triangular matrices.
  *
@@ -2739,7 +2873,9 @@ struct Column<T, M, K, N, 0> {
 template <typename T, std::size_t M, std::size_t K, std::size_t N>
 inline void compute(const Matrix<T, M, K> &A, const Matrix<T, K, N> &B,
                     Matrix<T, M, N> &result) {
-  Column<T, M, K, N, M - 1>::compute(A, B, result);
+  using Kernel = IndexRange::SelectTraversal<T, M, N, K, Shared,
+                                             Column<T, M, K, N, M - 1>>;
+  Kernel::compute(A, B, result);
 }
 
 } // namespace UpperTriangularMultiplyMatrix
@@ -2953,6 +3089,18 @@ struct Column<T, M, K, N, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M, std::size_t K, std::size_t N>
+  static void compute(const Matrix<T, K, M> &A, const Matrix<T, K, N> &B,
+                      Matrix<T, M, N> &result) {
+    IndexRange::apply_matrix_reverse<M, N>([&](std::size_t i, std::size_t j) {
+      result(i, j) = IndexRange::sum_products<T, K>(
+          [&](std::size_t k) { return A(k, i) * B(k, j); });
+    });
+  }
+};
+
 /**
  * @brief Computes the product of two matrices for matrix transpose
  * multiplication.
@@ -2972,7 +3120,9 @@ struct Column<T, M, K, N, 0> {
 template <typename T, std::size_t M, std::size_t K, std::size_t N>
 inline void compute(const Matrix<T, K, M> &A, const Matrix<T, K, N> &B,
                     Matrix<T, M, N> &result) {
-  Column<T, M, K, N, M - 1>::compute(A, B, result);
+  using Kernel = IndexRange::SelectTraversal<T, M, N, K, Shared,
+                                             Column<T, M, K, N, M - 1>>;
+  Kernel::compute(A, B, result);
 }
 
 } // namespace MatrixTransposeMultiplyMatrix
@@ -3119,6 +3269,19 @@ template <typename T, std::size_t M, std::size_t N> struct Row<T, M, N, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M, std::size_t N>
+  static void compute(const Matrix<T, M, N> &mat, const Vector<T, M> &vec,
+                      Vector<T, N> &result) {
+    IndexRange::apply<N>([&](std::size_t offset) {
+      const auto i = N - 1 - offset;
+      result[i] = IndexRange::sum_products<T, M>(
+          [&](std::size_t k) { return mat(k, i) * vec[k]; });
+    });
+  }
+};
+
 /**
  * @brief Computes the product of a transposed matrix and a vector.
  *
@@ -3136,7 +3299,9 @@ template <typename T, std::size_t M, std::size_t N> struct Row<T, M, N, 0> {
 template <typename T, std::size_t M, std::size_t N>
 inline void compute(const Matrix<T, M, N> &mat, const Vector<T, M> &vec,
                     Vector<T, N> &result) {
-  Row<T, M, N, N - 1>::compute(mat, vec, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, N, 1, Shared, Row<T, M, N, N - 1>>;
+  Kernel::compute(mat, vec, result);
 }
 
 } // namespace MatrixTransposeMultiplyVector
@@ -3347,6 +3512,18 @@ struct Column<T, M, K, N, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M, std::size_t K, std::size_t N>
+  static void compute(const Matrix<T, M, K> &A, const Matrix<T, N, K> &B,
+                      Matrix<T, M, N> &result) {
+    IndexRange::apply_matrix_reverse<M, N>([&](std::size_t i, std::size_t j) {
+      result(i, j) = IndexRange::sum_products<T, K>(
+          [&](std::size_t k) { return A(i, k) * B(j, k); });
+    });
+  }
+};
+
 /**
  * @brief Computes the product of two matrices for matrix multiplication with a
  * transposed matrix.
@@ -3366,7 +3543,9 @@ struct Column<T, M, K, N, 0> {
 template <typename T, std::size_t M, std::size_t K, std::size_t N>
 inline void compute(const Matrix<T, M, K> &A, const Matrix<T, N, K> &B,
                     Matrix<T, M, N> &result) {
-  Column<T, M, K, N, M - 1>::compute(A, B, result);
+  using Kernel = IndexRange::SelectTraversal<T, M, N, K, Shared,
+                                             Column<T, M, K, N, M - 1>>;
+  Kernel::compute(A, B, result);
 }
 
 } // namespace MatrixMultiplyTransposeMatrix
@@ -3517,6 +3696,17 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M, std::size_t N>
+  static void compute(const Matrix<T, M, N> &From_matrix,
+                      Matrix<Complex<T>, M, N> &To_matrix) {
+    IndexRange::apply_matrix_reverse<M, N>([&](std::size_t i, std::size_t j) {
+      To_matrix(i, j).real = From_matrix(i, j);
+    });
+  }
+};
+
 /**
  * @brief Computes the conversion from a real matrix to a complex matrix.
  *
@@ -3533,7 +3723,9 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
 template <typename T, std::size_t M, std::size_t N>
 inline void compute(const Matrix<T, M, N> &From_matrix,
                     Matrix<Complex<T>, M, N> &To_matrix) {
-  Column<T, M, N, M - 1>::compute(From_matrix, To_matrix);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, N, 1, Shared, Column<T, M, N, M - 1>>;
+  Kernel::compute(From_matrix, To_matrix);
 }
 
 } // namespace MatrixRealToComplex
@@ -3676,6 +3868,17 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M, std::size_t N>
+  static void compute(const Matrix<Complex<T>, M, N> &From_matrix,
+                      Matrix<T, M, N> &To_matrix) {
+    IndexRange::apply_matrix_reverse<M, N>([&](std::size_t i, std::size_t j) {
+      To_matrix(i, j) = From_matrix(i, j).real;
+    });
+  }
+};
+
 /**
  * @brief Computes the conversion from a complex matrix to a real matrix.
  *
@@ -3692,7 +3895,9 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
 template <typename T, std::size_t M, std::size_t N>
 inline void compute(const Matrix<Complex<T>, M, N> &From_matrix,
                     Matrix<T, M, N> &To_matrix) {
-  Column<T, M, N, M - 1>::compute(From_matrix, To_matrix);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, N, 1, Shared, Column<T, M, N, M - 1>>;
+  Kernel::compute(From_matrix, To_matrix);
 }
 
 } // namespace MatrixRealFromComplex
@@ -3838,6 +4043,17 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
   }
 };
 
+/** @brief Uses short index packs for large fixed shapes. */
+struct Shared {
+  template <typename T, std::size_t M, std::size_t N>
+  static void compute(const Matrix<Complex<T>, M, N> &From_matrix,
+                      Matrix<T, M, N> &To_matrix) {
+    IndexRange::apply_matrix_reverse<M, N>([&](std::size_t i, std::size_t j) {
+      To_matrix(i, j) = From_matrix(i, j).imag;
+    });
+  }
+};
+
 /**
  * @brief Computes the conversion from a complex matrix to an imaginary part
  * matrix.
@@ -3856,7 +4072,9 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
 template <typename T, std::size_t M, std::size_t N>
 inline void compute(const Matrix<Complex<T>, M, N> &From_matrix,
                     Matrix<T, M, N> &To_matrix) {
-  Column<T, M, N, M - 1>::compute(From_matrix, To_matrix);
+  using Kernel =
+      IndexRange::SelectTraversal<T, M, N, 1, Shared, Column<T, M, N, M - 1>>;
+  Kernel::compute(From_matrix, To_matrix);
 }
 
 } // namespace MatrixImagFromComplex

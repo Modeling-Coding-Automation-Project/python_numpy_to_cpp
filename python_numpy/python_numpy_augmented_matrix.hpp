@@ -807,7 +807,105 @@ constexpr const std::array<std::size_t, std::tuple_size<Tuple_Type>::value>
 
 /* Matrix Add AugmentedMatrix */
 
+namespace MatrixTraversal {
+template <class... Blocks, std::size_t R, std::size_t C>
+struct SupportsAccess<AugmentedMatrix<std::tuple<Blocks...>, R, C>>
+    : Base::Matrix::TemplatesOperation::SparseDetail::All<
+          SupportsAccess<Blocks>::value...> {};
+
+/** @brief Locate a tuple block by bisecting row bands, then column bands. */
+template <class A, std::size_t R, std::size_t Rows, std::size_t C,
+          std::size_t Cols, bool SplitRows = (Rows > 1),
+          bool SplitCols = (Cols > 1)>
+struct BlockRegion {
+  template <class Tuple, class Operation>
+  static typename Operation::Result
+  visit(Tuple &blocks, std::size_t row, std::size_t col, const Operation &op) {
+    constexpr std::size_t mid = R + Rows / 2;
+    constexpr std::size_t cut = AugmentedMatrixAction::calculate_total_rows(
+        A::ELEMENT_ROWS, mid, A::COL_BLOCKS);
+    return row < cut ? BlockRegion<A, R, Rows / 2, C, Cols>::visit(blocks, row,
+                                                                   col, op)
+                     : BlockRegion<A, mid, Rows - Rows / 2, C, Cols>::visit(
+                           blocks, row, col, op);
+  }
+};
+template <class A, std::size_t R, std::size_t C, std::size_t Cols>
+struct BlockRegion<A, R, 1, C, Cols, false, true> {
+  template <class Tuple, class Operation>
+  static typename Operation::Result
+  visit(Tuple &blocks, std::size_t row, std::size_t col, const Operation &op) {
+    constexpr std::size_t mid = C + Cols / 2;
+    constexpr std::size_t cut =
+        AugmentedMatrixAction::calculate_total_cols(A::ELEMENT_COLS, mid);
+    return col < cut
+               ? BlockRegion<A, R, 1, C, Cols / 2>::visit(blocks, row, col, op)
+               : BlockRegion<A, R, 1, mid, Cols - Cols / 2>::visit(blocks, row,
+                                                                   col, op);
+  }
+};
+template <class A, std::size_t R, std::size_t C>
+struct BlockRegion<A, R, 1, C, 1, false, false> {
+  template <class Tuple, class Operation>
+  static typename Operation::Result
+  visit(Tuple &blocks, std::size_t row, std::size_t col, const Operation &op) {
+    constexpr std::size_t top = AugmentedMatrixAction::calculate_total_rows(
+        A::ELEMENT_ROWS, R, A::COL_BLOCKS);
+    constexpr std::size_t left =
+        AugmentedMatrixAction::calculate_total_cols(A::ELEMENT_COLS, C);
+    return op(std::get<R * A::COL_BLOCKS + C>(blocks), row - top, col - left);
+  }
+};
+
+template <class T> struct ReadBlock {
+  using Result = T;
+  template <class Block>
+  T operator()(const Block &b, std::size_t r, std::size_t c) const {
+    return MatrixTraversal::read(b, r, c);
+  }
+};
+template <class V> struct WriteBlock {
+  using Result = void;
+  const V &value;
+  template <class Block>
+  void operator()(Block &b, std::size_t r, std::size_t c) const {
+    MatrixTraversal::write(b, r, c, value);
+  }
+};
+template <class Tuple, std::size_t R, std::size_t C>
+inline typename AugmentedMatrix<Tuple, R, C>::Value_Type
+read(const AugmentedMatrix<Tuple, R, C> &a, std::size_t row, std::size_t col) {
+  using A = AugmentedMatrix<Tuple, R, C>;
+  return BlockRegion<A, 0, A::ROW_BLOCKS, 0, A::COL_BLOCKS>::visit(
+      a.matrix, row, col, ReadBlock<typename A::Value_Type>{});
+}
+template <class Tuple, std::size_t R, std::size_t C, class V>
+inline void write(AugmentedMatrix<Tuple, R, C> &a, std::size_t row,
+                  std::size_t col, const V &value) {
+  using A = AugmentedMatrix<Tuple, R, C>;
+  BlockRegion<A, 0, A::ROW_BLOCKS, 0, A::COL_BLOCKS>::visit(
+      a.matrix, row, col, WriteBlock<V>{value});
+}
+} // namespace MatrixTraversal
+
 namespace AugmentedMatrixAddMatrix {
+
+/** @brief Share fixed-size packs across block coordinates in the original
+ * order. */
+struct Shared {
+  template <class A, class B, class Out>
+  static void compute(const A &a, const B &b, Out &out) {
+    static_assert(Out::ROWS <= A::ROWS && Out::COLS <= A::COLS &&
+                      Out::ROWS <= B::ROWS && Out::COLS <= B::COLS,
+                  "Operands must cover the result.");
+    Base::Matrix::IndexRange::apply_matrix_reverse<Out::ROWS, Out::COLS>(
+        [&](std::size_t r, std::size_t c) {
+          MatrixTraversal::write(out, r, c,
+                                 MatrixTraversal::read(a, r, c) +
+                                     MatrixTraversal::read(b, r, c));
+        });
+  }
+};
 
 template <typename Matrix_A_Type, typename Matrix_B_Type,
           typename Matrix_Result_Type, std::size_t I, std::size_t J_idx>
@@ -894,8 +992,15 @@ template <typename Matrix_A_Type, typename Matrix_B_Type,
           typename Matrix_Result_Type>
 inline void compute(const Matrix_A_Type &A, const Matrix_B_Type &B,
                     Matrix_Result_Type &result) {
-  Column<Matrix_A_Type, Matrix_B_Type, Matrix_Result_Type,
-         Matrix_Result_Type::ROWS - 1>::compute(A, B, result);
+  using Kernel = typename std::conditional<
+      MatrixTraversal::SupportsAccess<Matrix_A_Type>::value &&
+          MatrixTraversal::SupportsAccess<Matrix_B_Type>::value &&
+          Base::Matrix::IndexRange::UseSharedTraversal<
+              Matrix_Result_Type::ROWS, Matrix_Result_Type::COLS>::value,
+      Shared,
+      Column<Matrix_A_Type, Matrix_B_Type, Matrix_Result_Type,
+             Matrix_Result_Type::ROWS - 1>>::type;
+  Kernel::compute(A, B, result);
 }
 
 } // namespace AugmentedMatrixAddMatrix
@@ -1046,6 +1151,23 @@ operator+(const AugmentedMatrix<Tuple_A_Type, RA, CA> &augmented_matrix_a,
 
 namespace AugmentedMatrixSubMatrix {
 
+/** @brief Share fixed-size packs across block coordinates in the original
+ * order. */
+struct Shared {
+  template <class A, class B, class Out>
+  static void compute(const A &a, const B &b, Out &out) {
+    static_assert(Out::ROWS <= A::ROWS && Out::COLS <= A::COLS &&
+                      Out::ROWS <= B::ROWS && Out::COLS <= B::COLS,
+                  "Operands must cover the result.");
+    Base::Matrix::IndexRange::apply_matrix_reverse<Out::ROWS, Out::COLS>(
+        [&](std::size_t r, std::size_t c) {
+          MatrixTraversal::write(out, r, c,
+                                 MatrixTraversal::read(a, r, c) -
+                                     MatrixTraversal::read(b, r, c));
+        });
+  }
+};
+
 template <typename Matrix_A_Type, typename Matrix_B_Type,
           typename Matrix_Result_Type, std::size_t I, std::size_t J_idx>
 struct Row {
@@ -1131,8 +1253,15 @@ template <typename Matrix_A_Type, typename Matrix_B_Type,
           typename Matrix_Result_Type>
 inline void compute(const Matrix_A_Type &A, const Matrix_B_Type &B,
                     Matrix_Result_Type &result) {
-  Column<Matrix_A_Type, Matrix_B_Type, Matrix_Result_Type,
-         Matrix_Result_Type::ROWS - 1>::compute(A, B, result);
+  using Kernel = typename std::conditional<
+      MatrixTraversal::SupportsAccess<Matrix_A_Type>::value &&
+          MatrixTraversal::SupportsAccess<Matrix_B_Type>::value &&
+          Base::Matrix::IndexRange::UseSharedTraversal<
+              Matrix_Result_Type::ROWS, Matrix_Result_Type::COLS>::value,
+      Shared,
+      Column<Matrix_A_Type, Matrix_B_Type, Matrix_Result_Type,
+             Matrix_Result_Type::ROWS - 1>>::type;
+  Kernel::compute(A, B, result);
 }
 
 } // namespace AugmentedMatrixSubMatrix
@@ -1281,6 +1410,19 @@ operator-(const AugmentedMatrix<Tuple_A_Type, RA, CA> &augmented_matrix_a,
 
 namespace AugmentedMatrixUnaryMinus {
 
+/** @brief Share fixed-size packs across block coordinates in the original
+ * order. */
+struct Shared {
+  template <class A, class Out> static void compute(const A &a, Out &out) {
+    static_assert(Out::ROWS <= A::ROWS && Out::COLS <= A::COLS,
+                  "Operands must cover the result.");
+    Base::Matrix::IndexRange::apply_matrix_reverse<Out::ROWS, Out::COLS>(
+        [&](std::size_t r, std::size_t c) {
+          MatrixTraversal::write(out, r, c, -MatrixTraversal::read(a, r, c));
+        });
+  }
+};
+
 template <typename Matrix_A_Type, typename Matrix_Result_Type, std::size_t I,
           std::size_t J_idx>
 struct Row {
@@ -1349,8 +1491,14 @@ struct Column<Matrix_A_Type, Matrix_Result_Type, 0> {
  */
 template <typename Matrix_A_Type, typename Matrix_Result_Type>
 inline void compute(const Matrix_A_Type &A, Matrix_Result_Type &result) {
-  Column<Matrix_A_Type, Matrix_Result_Type,
-         Matrix_Result_Type::ROWS - 1>::compute(A, result);
+  using Kernel = typename std::conditional<
+      MatrixTraversal::SupportsAccess<Matrix_A_Type>::value &&
+          Base::Matrix::IndexRange::UseSharedTraversal<
+              Matrix_Result_Type::ROWS, Matrix_Result_Type::COLS>::value,
+      Shared,
+      Column<Matrix_A_Type, Matrix_Result_Type,
+             Matrix_Result_Type::ROWS - 1>>::type;
+  Kernel::compute(A, result);
 }
 
 } // namespace AugmentedMatrixUnaryMinus
@@ -1393,6 +1541,26 @@ inline auto operator-(
 /* Matrix Mul AugmentedMatrix */
 
 namespace AugmentedMatrixMulMatrix {
+
+/** @brief Share fixed-size packs across block coordinates in the original
+ * order. */
+struct Shared {
+  template <class A, class B, class Out>
+  static void compute(const A &a, const B &b, Out &out) {
+    static_assert(A::COLS == B::ROWS, "Inner matrix dimensions must agree.");
+    Base::Matrix::IndexRange::apply_matrix_reverse<Out::ROWS, Out::COLS>(
+        [&](std::size_t r, std::size_t c) {
+          MatrixTraversal::write(
+              out, r, c,
+              Base::Matrix::IndexRange::sum_products<typename Out::Value_Type,
+                                                     A::COLS>(
+                  [&](std::size_t k) {
+                    return MatrixTraversal::read(a, r, k) *
+                           MatrixTraversal::read(b, k, c);
+                  }));
+        });
+  }
+};
 
 template <typename Matrix_A_Type, typename Matrix_B_Type, typename Value_Type,
           std::size_t I, std::size_t J, std::size_t K_idx>
@@ -1516,8 +1684,16 @@ template <typename Matrix_A_Type, typename Matrix_B_Type,
           typename Matrix_Result_Type>
 inline void compute(const Matrix_A_Type &A, const Matrix_B_Type &B,
                     Matrix_Result_Type &result) {
-  Column<Matrix_A_Type, Matrix_B_Type, Matrix_Result_Type,
-         Matrix_Result_Type::ROWS - 1>::compute(A, B, result);
+  using Kernel = typename std::conditional<
+      MatrixTraversal::SupportsAccess<Matrix_A_Type>::value &&
+          MatrixTraversal::SupportsAccess<Matrix_B_Type>::value &&
+          Base::Matrix::IndexRange::UseSharedTraversal<
+              Matrix_Result_Type::ROWS, Matrix_Result_Type::COLS,
+              Matrix_A_Type::COLS>::value,
+      Shared,
+      Column<Matrix_A_Type, Matrix_B_Type, Matrix_Result_Type,
+             Matrix_Result_Type::ROWS - 1>>::type;
+  Kernel::compute(A, B, result);
 }
 
 } // namespace AugmentedMatrixMulMatrix

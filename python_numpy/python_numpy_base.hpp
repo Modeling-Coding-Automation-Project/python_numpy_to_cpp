@@ -24,7 +24,6 @@
 #include "python_numpy_complex.hpp"
 #include "python_numpy_templates.hpp"
 
-#include <cstddef>
 #include <initializer_list>
 #include <thread>
 #include <tuple>
@@ -54,6 +53,74 @@ using Is_Sparse_Matrix =
 template <typename C, typename T, std::size_t M, std::size_t N = 1,
           typename SparseAvailable = void>
 class Matrix;
+
+namespace SparseResultOperation {
+/** @brief Keep the explicit loop and conventional operator configurations. */
+template <typename T, std::size_t M, std::size_t N, std::size_t K = 1>
+#ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
+using Share = std::false_type;
+#else
+using Share =
+    std::integral_constant<bool, Base::Matrix::IndexRange::UsePack<T>::value &&
+                                     (M >= 256 || N >= 256 || K >= 256)>;
+#endif
+
+/** @brief Reuse the wrapper's known output pattern instead of rebuilding it
+ * from raw CSR. */
+template <typename Result, typename A, typename B>
+inline Result multiply(const A &a, const B &b, std::true_type) {
+  Result out;
+  Base::Matrix::SparseMatrixMultiplySparse::compute(a, b, out.matrix);
+  return out;
+}
+template <typename Result, typename A, typename B>
+inline Result multiply(const A &a, const B &b, std::false_type) {
+  return Result(std::move(a * b));
+}
+/** @brief Accumulate both sparse operands into the known union of their
+ * patterns. */
+template <typename Result, typename A, typename B>
+inline Result add(const A &a, const B &b, std::true_type) {
+  Result out;
+  Base::Matrix::SparseMatrixAddSparseMatrix::compute(a, out.matrix);
+  Base::Matrix::SparseMatrixAddSparseMatrix::compute(b, out.matrix);
+  return out;
+}
+template <typename Result, typename A, typename B>
+inline Result add(const A &a, const B &b, std::false_type) {
+  return Result(a + b);
+}
+template <typename Result, typename A, typename B>
+inline Result subtract(const A &a, const B &b, std::true_type) {
+  Result out;
+  Base::Matrix::SparseMatrixAddSparseMatrix::compute(a, out.matrix);
+  Base::Matrix::SparseMatrixSubSparseMatrix::compute(b, out.matrix);
+  return out;
+}
+template <typename Result, typename A, typename B>
+inline Result subtract(const A &a, const B &b, std::false_type) {
+  return Result(a - b);
+}
+template <typename Result, typename T, std::size_t M, std::size_t N, typename I,
+          typename P>
+inline Result
+transpose(const Base::Matrix::CompiledSparseMatrix<T, M, N, I, P> &a,
+          std::true_type) {
+  Result out;
+  Base::Matrix::IndexRange::apply<M>([&](std::size_t i) {
+    const auto row = M - 1 - i;
+    Base::Matrix::IndexRange::apply_span<P::list[M]>(
+        P::list[row], P::list[row + 1] - P::list[row], [&](std::size_t k) {
+          MatrixTraversal::write(out, I::list[k], row, a.values[k]);
+        });
+  });
+  return out;
+}
+template <typename Result, typename A>
+inline Result transpose(const A &a, std::false_type) {
+  return Result(Base::Matrix::output_matrix_transpose(a));
+}
+} // namespace SparseResultOperation
 
 /**
  * @brief Dense matrix class template specialization for DefDense storage.
@@ -1366,9 +1433,10 @@ public:
   inline auto transpose(void) const
       -> Matrix<DefSparse, T, N, M, SparseAvailableTranspose<SparseAvailable>> {
 
-    return Matrix<DefSparse, T, N, M,
-                  SparseAvailableTranspose<SparseAvailable>>(
-        Base::Matrix::output_matrix_transpose(this->matrix));
+    using Result =
+        Matrix<DefSparse, T, N, M, SparseAvailableTranspose<SparseAvailable>>;
+    return SparseResultOperation::transpose<Result>(
+        this->matrix, SparseResultOperation::Share<T, M, N>{});
   }
 
   /**
@@ -1650,10 +1718,11 @@ inline auto operator+(const Matrix<DefSparse, T, M, N, SparseAvailable_A> &A,
         DefSparse, T, M, N,
         MatrixAddSubSparseAvailable<SparseAvailable_A, SparseAvailable_B>> {
 
-  return Matrix<
-      DefSparse, T, M, N,
-      MatrixAddSubSparseAvailable<SparseAvailable_A, SparseAvailable_B>>(
-      std::move(A.matrix + B.matrix));
+  using Result =
+      Matrix<DefSparse, T, M, N,
+             MatrixAddSubSparseAvailable<SparseAvailable_A, SparseAvailable_B>>;
+  return SparseResultOperation::add<Result>(
+      A.matrix, B.matrix, SparseResultOperation::Share<T, M, N>{});
 }
 
 /* Matrix Subtraction */
@@ -1935,10 +2004,11 @@ inline auto operator-(const Matrix<DefSparse, T, M, N, SparseAvailable_A> &A,
         DefSparse, T, M, N,
         MatrixAddSubSparseAvailable<SparseAvailable_A, SparseAvailable_B>> {
 
-  return Matrix<
-      DefSparse, T, M, N,
-      MatrixAddSubSparseAvailable<SparseAvailable_A, SparseAvailable_B>>(
-      std::move(A.matrix - B.matrix));
+  using Result =
+      Matrix<DefSparse, T, M, N,
+             MatrixAddSubSparseAvailable<SparseAvailable_A, SparseAvailable_B>>;
+  return SparseResultOperation::subtract<Result>(
+      A.matrix, B.matrix, SparseResultOperation::Share<T, M, N>{});
 }
 
 /* Matrix Multiply Scalar */
@@ -2299,10 +2369,11 @@ inline auto operator*(const Matrix<DefSparse, T, M, N, SparseAvailable_A> &A,
         DefSparse, T, M, K,
         SparseAvailableMatrixMultiply<SparseAvailable_A, SparseAvailable_B>> {
 
-  return Matrix<
+  using Result = Matrix<
       DefSparse, T, M, K,
-      SparseAvailableMatrixMultiply<SparseAvailable_A, SparseAvailable_B>>(
-      std::move(A.matrix * B.matrix));
+      SparseAvailableMatrixMultiply<SparseAvailable_A, SparseAvailable_B>>;
+  return SparseResultOperation::multiply<Result>(
+      A.matrix, B.matrix, SparseResultOperation::Share<T, M, N, K>{});
 }
 
 /* Type */

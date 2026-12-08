@@ -39,6 +39,187 @@ but in this project, we use the mathematical custom.
 namespace Base {
 namespace Matrix {
 
+namespace SparseRows {
+/** @brief Keep embedded MPC shapes on their measured fixed-offset kernels. */
+template <std::size_t M, std::size_t N, std::size_t K = 1>
+struct UseShared
+    : std::integral_constant<bool, (M >= 256 || N >= 256 || K >= 256)> {};
+
+/** @brief Obtain the column without reconstructing the row of a compact
+ * triangular slot. */
+template <class I, class P>
+constexpr std::size_t column(std::size_t row, std::size_t slot) {
+  return IndexRange::SparseColumns<I, P>::at(row, slot, P::list[row]);
+}
+
+/** @brief Find the widest stored CSR row with logarithmic constexpr depth. */
+constexpr std::size_t maximum(std::size_t a, std::size_t b) {
+  return a < b ? b : a;
+}
+template <class P>
+constexpr std::size_t width(std::size_t first, std::size_t end) {
+  return first == end ? 0
+         : end - first == 1
+             ? P::list[end] - P::list[first]
+             : maximum(width<P>(first, first + (end - first) / 2),
+                       width<P>(first + (end - first) / 2, end));
+}
+
+/** @brief Visit the actual slots in CSR order, reusing packs for every row. */
+template <class P, std::size_t Rows, class F>
+inline void slots(std::size_t row, const F &f) {
+  IndexRange::apply_span<width<P>(0, Rows)>(P::list[row],
+                                            P::list[row + 1] - P::list[row], f);
+}
+
+/** @brief Combine cached per-row constant expressions without a matrix-wide
+ * evaluation budget. */
+template <class Operation, std::size_t Begin, std::size_t End,
+          bool Leaf = (End - Begin <= 1)>
+struct CachedRows
+    : std::integral_constant<
+          std::size_t,
+          Operation::combine(
+              CachedRows<Operation, Begin, Begin + (End - Begin) / 2>::value,
+              CachedRows<Operation, Begin + (End - Begin) / 2, End>::value)> {};
+template <class Operation, std::size_t Begin, std::size_t End>
+struct CachedRows<Operation, Begin, End, true>
+    : std::integral_constant<std::size_t, Operation::rows(Begin, End)> {};
+
+/** @brief Combine the validity of separate CSR rows. */
+struct AllRows {
+  static constexpr bool combine(bool a, bool b) { return a && b; }
+};
+/** @brief Combine the largest distances from the matrix diagonal. */
+struct Widest {
+  static constexpr std::size_t combine(std::size_t a, std::size_t b) {
+    return maximum(a, b);
+  }
+};
+
+/** @brief Detect sorted output rows so multiple writes can share a slot search.
+ */
+template <class I, class P> struct OrderedRows : AllRows {
+  static constexpr bool ascending(std::size_t first, std::size_t end) {
+    return end - first < 2 || (I::list[first + (end - first) / 2 - 1] <=
+                                   I::list[first + (end - first) / 2] &&
+                               ascending(first, first + (end - first) / 2) &&
+                               ascending(first + (end - first) / 2, end));
+  }
+  static constexpr bool rows(std::size_t first, std::size_t end) {
+    return IndexRange::SparseColumns<I, P>::contiguous || first == end ||
+           (end - first == 1 ? ascending(P::list[first], P::list[end])
+                             : rows(first, first + (end - first) / 2) &&
+                                   rows(first + (end - first) / 2, end));
+  }
+};
+
+/** @brief Restrict binary search to sorted rows wider than a leaf. */
+template <class I, class P, std::size_t Rows,
+          bool Wide = (width<P>(0, Rows) > IndexRange::MAX_LEAF_SIZE)>
+struct BinarySearch : std::false_type {};
+template <class I, class P, std::size_t Rows>
+struct BinarySearch<I, P, Rows, true> : CachedRows<OrderedRows<I, P>, 0, Rows> {
+};
+
+/** @brief Return the first index not less than col (or greater than col). */
+template <class I, bool Upper>
+inline std::size_t bound(std::size_t first, std::size_t end, std::size_t col) {
+  if (first == end)
+    return end;
+  const auto mid = first + (end - first) / 2;
+  return I::list[mid] < col || (Upper && I::list[mid] == col)
+             ? bound<I, Upper>(mid + 1, end, col)
+             : bound<I, Upper>(first, mid, col);
+}
+
+/** @brief Return the span of all slots for a column in a sorted row. */
+struct SlotSpan {
+  std::size_t first, end;
+};
+template <class I, class P>
+inline SlotSpan match_sorted(std::size_t row, std::size_t first,
+                             std::size_t end, std::size_t col) {
+  if (IndexRange::SparseColumns<I, P>::contiguous) {
+    if (first == end)
+      return {end, end};
+    const auto low = column<I, P>(row, first);
+    if (col < low || col - low >= end - first)
+      return {end, end};
+    const auto p = first + (col - low);
+    return {p, p + 1};
+  }
+  // Fully populated canonical rows have one slot at first+col. The neighbor
+  // checks also make the shortcut valid for sorted rows with duplicate slots.
+  if (col < end - first) {
+    const auto p = first + col;
+    if (I::list[p] == col && (p == first || I::list[p - 1] != col) &&
+        (p + 1 == end || I::list[p + 1] != col))
+      return {p, p + 1};
+  }
+  const auto lo = bound<I, false>(first, end, col);
+  return {lo, bound<I, true>(lo, end, col)};
+}
+
+/** @brief Visit matches in their original order, including every repeated slot.
+ */
+template <class I, class P, std::size_t Rows, class F>
+inline void matching(std::size_t row, std::size_t col, const F &f) {
+  if (BinarySearch<I, P, Rows>::value) {
+    const auto span =
+        match_sorted<I, P>(row, P::list[row], P::list[row + 1], col);
+    IndexRange::apply_span<width<P>(0, Rows)>(span.first, span.end - span.first,
+                                              f);
+  } else {
+    slots<P, Rows>(row, [&](std::size_t p) {
+      if (column<I, P>(row, p) == col)
+        f(p);
+    });
+  }
+}
+
+/** @brief Transform a stored value by reading its last match and writing every
+ * duplicate. */
+template <class I, class P, std::size_t Rows, class Storage, class Function>
+inline void update(Storage &values, std::size_t row, std::size_t col,
+                   const Function &transform) {
+  using T = typename Storage::value_type;
+  constexpr auto width = SparseRows::width<P>(0, Rows);
+  const auto begin = P::list[row];
+  const auto end = P::list[row + 1];
+  // Narrow CSR rows (especially diagonal rows) need no binary search.
+  if (!BinarySearch<I, P, Rows>::value) {
+    T previous = static_cast<T>(0);
+    SparseRows::slots<P, Rows>(row, [&](std::size_t p) {
+      if (column<I, P>(row, p) == col)
+        previous = values[p];
+    });
+    const T value = transform(previous);
+    SparseRows::slots<P, Rows>(row, [&](std::size_t p) {
+      if (column<I, P>(row, p) == col)
+        values[p] = value;
+    });
+  } else {
+    const auto found = match_sorted<I, P>(row, begin, end, col);
+    const auto first = found.first, last = found.end;
+    const T previous = first == last ? static_cast<T>(0) : values[last - 1];
+    const T value = transform(previous);
+    IndexRange::apply_span<width>(first, last - first,
+                                  [&](std::size_t p) { values[p] = value; });
+  }
+}
+
+/** @brief Visit stored slots in descending row order, retaining CSR order
+ * inside each row. */
+template <class P, std::size_t Rows, class F> inline void entries(const F &f) {
+  IndexRange::apply<Rows>([&](std::size_t n) {
+    const auto i = Rows - 1 - n;
+    slots<P, Rows>(i, [&](std::size_t p) { f(i, p); });
+  });
+}
+
+} // namespace SparseRows
+
 namespace RowUnroll {
 
 using IndexRange::Accumulate;
@@ -139,7 +320,7 @@ struct ColumnKernel<Indices, Pointers, M, IndexPack<Rows...>, Absolute> {
 // check. Balanced constexpr recursion avoids per-element validation types and
 // keeps the evaluation depth small. Only indices in used row spans are checked.
 template <typename Indices, typename Pointers, std::size_t Bound>
-struct UsedIndexBounds {
+struct UsedIndexBounds : SparseRows::AllRows {
   /**
    * @brief Checks whether the CSR indices in a range are within a bound.
    *
@@ -168,10 +349,17 @@ struct UsedIndexBounds {
    * @param[in] end Exclusive end row.
    * @return True if all indices in the specified rows are less than Bound.
    */
+  static constexpr bool row(std::size_t r, std::size_t first, std::size_t end) {
+    return IndexRange::SparseColumns<Indices, Pointers>::contiguous
+               ? (first <= end && end <= Indices::size &&
+                  (first == end ||
+                   SparseRows::column<Indices, Pointers>(r, end - 1) < Bound))
+               : span(first, end);
+  }
   static constexpr bool rows(std::size_t begin, std::size_t end) {
     return begin == end ? true
            : end - begin == 1
-               ? span(Pointers::list[begin], Pointers::list[begin + 1])
+               ? row(begin, Pointers::list[begin], Pointers::list[begin + 1])
                : rows(begin, begin + (end - begin) / 2) &&
                      rows(begin + (end - begin) / 2, end);
   }
@@ -191,6 +379,23 @@ struct UseAbsoluteSlots
           bool, std::is_same<T, float>::value && K == 1 && M != 0 && N != 0 &&
                     M <= MAX_ABSOLUTE_SLOT_WORK &&
                     Pointers::list[M] <= MAX_ABSOLUTE_SLOT_WORK - M> {};
+
+/** @brief Shares the sparse-by-dense dot product across large row and column
+ * extents. */
+template <class T> struct SharedSparseDense {
+  template <std::size_t M, std::size_t N, std::size_t K, class I, class P>
+  static void run(const CompiledSparseMatrix<T, M, N, I, P> &a,
+                  const Matrix<T, N, K> &b, Matrix<T, M, K> &out) {
+    IndexRange::apply_matrix_reverse<K, M>([&](std::size_t j, std::size_t i) {
+      T sum = static_cast<T>(0);
+      SparseRows::slots<P, M>(i, [&](std::size_t p) {
+        sum += a.values[p] *
+               static_cast<T>(b.data[j][SparseRows::column<I, P>(i, p)]);
+      });
+      out.data[j][i] = static_cast<const T &>(sum);
+    });
+  }
+};
 
 template <typename T> struct RunDispatch {
   /**
@@ -213,9 +418,10 @@ template <typename T> struct RunDispatch {
    */
   template <std::size_t M, std::size_t N, std::size_t K, typename Indices,
             typename Pointers, std::size_t... Columns>
-  static void run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &A,
-                  const Matrix<T, N, K> &B, Matrix<T, M, K> &Y,
-                  IndexPack<Columns...>) {
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<M, N, K>::value)>::type
+  run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &A,
+      const Matrix<T, N, K> &B, Matrix<T, M, K> &Y, IndexPack<Columns...>) {
     static_assert(UsedIndexBounds<Indices, Pointers, N>::rows(0, M),
                   "CSR column index outside dense input row range");
     using Kernel =
@@ -229,6 +435,16 @@ template <typename T> struct RunDispatch {
                         Y.data[K - 1 - Columns].data()),
             0)...};
     static_cast<void>(sequenced);
+  }
+  template <std::size_t M, std::size_t N, std::size_t K, class I, class P,
+            class Columns>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<M, N, K>::value>::type
+  run(const CompiledSparseMatrix<T, M, N, I, P> &a, const Matrix<T, N, K> &b,
+      Matrix<T, M, K> &out, Columns) {
+    static_assert(SparseRows::CachedRows<UsedIndexBounds<I, P, N>, 0, M>::value,
+                  "CSR column index outside dense input row range");
+    SharedSparseDense<T>::run(a, b, out);
   }
 };
 
@@ -423,10 +639,22 @@ struct NegateRows<Pointers, M, IndexPack<Rows...>> {
 struct Negate {
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
-  static void run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
-                  CompiledSparseMatrix<T, M, N, Indices, Pointers> &y) {
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<M, N>::value)>::type
+  run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
+      CompiledSparseMatrix<T, M, N, Indices, Pointers> &y) {
     NegateRows<Pointers, M, typename MakeIndexPack<M>::type>::run(
         a.values.data(), y.values.data());
+  }
+
+  template <typename T, std::size_t M, std::size_t N, typename Indices,
+            typename Pointers>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<M, N>::value>::type
+  run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
+      CompiledSparseMatrix<T, M, N, Indices, Pointers> &y) {
+    SparseRows::entries<Pointers, M>(
+        [&](std::size_t, std::size_t p) { y.values[p] = -a.values[p]; });
   }
 };
 
@@ -445,11 +673,22 @@ struct ScaleValues<IndexPack<Positions...>> {
 struct Scale {
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
-  static void run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
-                  const T &scalar,
-                  CompiledSparseMatrix<T, M, N, Indices, Pointers> &y) {
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<M, N>::value)>::type
+  run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
+      const T &scalar, CompiledSparseMatrix<T, M, N, Indices, Pointers> &y) {
     ScaleValues<typename MakeIndexPack<Pointers::list[M]>::type>::run(
         a.values.data(), scalar, y.values.data());
+  }
+
+  template <typename T, std::size_t M, std::size_t N, typename Indices,
+            typename Pointers>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<M, N>::value>::type
+  run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
+      const T &scalar, CompiledSparseMatrix<T, M, N, Indices, Pointers> &y) {
+    IndexRange::apply<Pointers::list[M]>(
+        [&](std::size_t p) { y.values[p] = scalar * a.values[p]; });
   }
 };
 
@@ -523,23 +762,59 @@ struct DenseRows<Operation, Indices, Pointers, M, IndexPack<Rows...>> {
 template <typename Operation> struct DenseUpdate {
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
-  static void run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
-                  Matrix<T, M, N> &y) {
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<M, N>::value)>::type
+  run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
+      Matrix<T, M, N> &y) {
     static_assert(RowUnroll::UsedIndexBounds<Indices, Pointers, N>::rows(0, M),
                   "CSR column index outside dense output range");
     DenseRows<Operation, Indices, Pointers, M,
               typename MakeIndexPack<M>::type>::run(a.values.data(), y.data);
   }
+
+  template <typename T, std::size_t M, std::size_t N, typename Indices,
+            typename Pointers>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<M, N>::value>::type
+  run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
+      Matrix<T, M, N> &y) {
+    static_assert(
+        SparseRows::CachedRows<RowUnroll::UsedIndexBounds<Indices, Pointers, N>,
+                               0, M>::value,
+        "CSR column index outside dense output range");
+    SparseRows::entries<Pointers, M>([&](std::size_t i, std::size_t p) {
+      Operation::dense(a.values[p],
+                       y.data[SparseRows::column<Indices, Pointers>(i, p)][i]);
+    });
+  }
 };
 struct CopyDense {
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
-  static void run(CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
-                  const Matrix<T, M, N> &b) {
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<M, N>::value)>::type
+  run(CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
+      const Matrix<T, M, N> &b) {
     static_assert(RowUnroll::UsedIndexBounds<Indices, Pointers, N>::rows(0, M),
                   "CSR column index outside dense input range");
     DenseRows<Add, Indices, Pointers, M, typename MakeIndexPack<M>::type>::copy(
         a.values.data(), b.data);
+  }
+
+  template <typename T, std::size_t M, std::size_t N, typename Indices,
+            typename Pointers>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<M, N>::value>::type
+  run(CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
+      const Matrix<T, M, N> &b) {
+    static_assert(
+        SparseRows::CachedRows<RowUnroll::UsedIndexBounds<Indices, Pointers, N>,
+                               0, M>::value,
+        "CSR column index outside dense input range");
+    SparseRows::entries<Pointers, M>([&](std::size_t i, std::size_t p) {
+      a.values[p] = static_cast<T>(
+          b.data[SparseRows::column<Indices, Pointers>(i, p)][i]);
+    });
   }
 };
 
@@ -608,7 +883,8 @@ struct UpdateRows<Operation, Indices, Pointers, OutputIndices, OutputPointers,
 template <typename Operation> struct SparseUpdate {
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers, typename OutputIndices, typename OutputPointers>
-  static void
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<M, N>::value)>::type
   run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
       CompiledSparseMatrix<T, M, N, OutputIndices, OutputPointers> &y) {
     static_assert(RowUnroll::UsedIndexBounds<Indices, Pointers, N>::rows(0, M),
@@ -616,6 +892,26 @@ template <typename Operation> struct SparseUpdate {
     UpdateRows<Operation, Indices, Pointers, OutputIndices, OutputPointers, M,
                typename MakeIndexPack<M>::type>::run(a.values.data(),
                                                      y.values.data());
+  }
+
+  template <typename T, std::size_t M, std::size_t N, typename Indices,
+            typename Pointers, typename OutputIndices, typename OutputPointers>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<M, N>::value>::type
+  run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
+      CompiledSparseMatrix<T, M, N, OutputIndices, OutputPointers> &y) {
+    static_assert(
+        SparseRows::CachedRows<RowUnroll::UsedIndexBounds<Indices, Pointers, N>,
+                               0, M>::value,
+        "CSR column index outside sparse output range");
+    SparseRows::entries<Pointers, M>([&](std::size_t i, std::size_t p) {
+      SparseRows::update<OutputIndices, OutputPointers, M>(
+          y.values, i, SparseRows::column<Indices, Pointers>(i, p),
+          [&](T previous) {
+            Operation::dense(a.values[p], previous);
+            return previous;
+          });
+    });
   }
 };
 
@@ -680,21 +976,50 @@ struct DiagonalRows<Indices, Pointers, M, IndexPack<Rows...>> {
 struct RightDiagonal {
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
-  static void run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
-                  const DiagMatrix<T, N> &b,
-                  CompiledSparseMatrix<T, M, N, Indices, Pointers> &y) {
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<M, N>::value)>::type
+  run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
+      const DiagMatrix<T, N> &b,
+      CompiledSparseMatrix<T, M, N, Indices, Pointers> &y) {
     DiagonalRows<Indices, Pointers, M, typename MakeIndexPack<M>::type>::right(
         a.values.data(), b.data.data(), y.values.data());
+  }
+
+  template <typename T, std::size_t M, std::size_t N, typename Indices,
+            typename Pointers>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<M, N>::value>::type
+  run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &a,
+      const DiagMatrix<T, N> &b,
+      CompiledSparseMatrix<T, M, N, Indices, Pointers> &y) {
+    SparseRows::entries<Pointers, M>([&](std::size_t i, std::size_t p) {
+      y.values[p] =
+          a.values[p] * b.data[SparseRows::column<Indices, Pointers>(i, p)];
+    });
   }
 };
 struct LeftDiagonal {
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
-  static void run(const DiagMatrix<T, M> &a,
-                  const CompiledSparseMatrix<T, M, N, Indices, Pointers> &b,
-                  CompiledSparseMatrix<T, M, N, Indices, Pointers> &y) {
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<M, N>::value)>::type
+  run(const DiagMatrix<T, M> &a,
+      const CompiledSparseMatrix<T, M, N, Indices, Pointers> &b,
+      CompiledSparseMatrix<T, M, N, Indices, Pointers> &y) {
     DiagonalRows<Indices, Pointers, M, typename MakeIndexPack<M>::type>::left(
         a.data.data(), b.values.data(), y.values.data());
+  }
+
+  template <typename T, std::size_t M, std::size_t N, typename Indices,
+            typename Pointers>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<M, N>::value>::type
+  run(const DiagMatrix<T, M> &a,
+      const CompiledSparseMatrix<T, M, N, Indices, Pointers> &b,
+      CompiledSparseMatrix<T, M, N, Indices, Pointers> &y) {
+    SparseRows::entries<Pointers, M>([&](std::size_t i, std::size_t p) {
+      y.values[p] = b.values[p] * a.data[i];
+    });
   }
 };
 
@@ -714,10 +1039,24 @@ struct SetDiagonalRows<Indices, Pointers, M, IndexPack<Rows...>> {
 };
 struct SetDiagonal {
   template <typename T, std::size_t M, typename Indices, typename Pointers>
-  static void run(CompiledSparseMatrix<T, M, M, Indices, Pointers> &y,
-                  const DiagMatrix<T, M> &b) {
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<M, M>::value)>::type
+  run(CompiledSparseMatrix<T, M, M, Indices, Pointers> &y,
+      const DiagMatrix<T, M> &b) {
     SetDiagonalRows<Indices, Pointers, M, typename MakeIndexPack<M>::type>::run(
         y.values.data(), b.data.data());
+  }
+
+  template <typename T, std::size_t M, typename Indices, typename Pointers>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<M, M>::value>::type
+  run(CompiledSparseMatrix<T, M, M, Indices, Pointers> &y,
+      const DiagMatrix<T, M> &b) {
+    IndexRange::apply<M>([&](std::size_t n) {
+      const auto i = M - 1 - n;
+      SparseRows::update<Indices, Pointers, M>(
+          y.values, i, i, [&](const T &) { return b.data[i]; });
+    });
   }
 };
 
@@ -785,7 +1124,8 @@ struct TransposeDiagonalRows<Indices, Pointers, OutputIndices, OutputPointers,
 struct TransposeDiagonal {
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers, typename OutputIndices, typename OutputPointers>
-  static void
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<M, N>::value)>::type
   run(const DiagMatrix<T, M> &a,
       const CompiledSparseMatrix<T, M, N, Indices, Pointers> &b,
       CompiledSparseMatrix<T, N, M, OutputIndices, OutputPointers> &y) {
@@ -796,6 +1136,26 @@ struct TransposeDiagonal {
                                                                 b.values.data(),
                                                                 y.values
                                                                     .data());
+  }
+
+  template <typename T, std::size_t M, std::size_t N, typename Indices,
+            typename Pointers, typename OutputIndices, typename OutputPointers>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<M, N>::value>::type
+  run(const DiagMatrix<T, M> &a,
+      const CompiledSparseMatrix<T, M, N, Indices, Pointers> &b,
+      CompiledSparseMatrix<T, N, M, OutputIndices, OutputPointers> &y) {
+    static_assert(
+        SparseRows::CachedRows<RowUnroll::UsedIndexBounds<Indices, Pointers, N>,
+                               0, M>::value,
+        "CSR column index outside sparse output range");
+    SparseRows::entries<Pointers, M>([&](std::size_t i, std::size_t p) {
+      SparseRows::update<OutputIndices, OutputPointers, N>(
+          y.values, SparseRows::column<Indices, Pointers>(i, p), i,
+          [&](const T &previous) {
+            return previous + b.values[p] * a.data[i];
+          });
+    });
   }
 };
 
@@ -1082,9 +1442,26 @@ struct SparseVector {
 
   template <typename T, std::size_t M, std::size_t N, typename Indices,
             typename Pointers>
-  static void run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &A,
-                  const Vector<T, N> &b, Vector<T, M> &y) {
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<M, N, 1>::value)>::type
+  run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &A,
+      const Vector<T, N> &b, Vector<T, M> &y) {
     rows(A, b, y, typename MakeIndexPack<M>::type{});
+  }
+  template <typename T, std::size_t M, std::size_t N, typename Indices,
+            typename Pointers>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<M, N, 1>::value>::type
+  run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &A,
+      const Vector<T, N> &b, Vector<T, M> &y) {
+    IndexRange::apply<M>([&](std::size_t n) {
+      const auto i = M - 1 - n;
+      T sum = static_cast<T>(0);
+      SparseRows::slots<Pointers, M>(i, [&](std::size_t p) {
+        sum += A.values[p] * b[SparseRows::column<Indices, Pointers>(i, p)];
+      });
+      y[i] = sum;
+    });
   }
 };
 
@@ -1105,10 +1482,26 @@ struct ColVectorSparse {
 
   template <typename T, std::size_t N, std::size_t K, typename Indices,
             typename Pointers>
-  static void run(const ColVector<T, N> &a,
-                  const CompiledSparseMatrix<T, N, K, Indices, Pointers> &B,
-                  ColVector<T, K> &y) {
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<N, K, 1>::value)>::type
+  run(const ColVector<T, N> &a,
+      const CompiledSparseMatrix<T, N, K, Indices, Pointers> &B,
+      ColVector<T, K> &y) {
     rows(a, B, y, typename MakeIndexPack<N>::type{});
+  }
+  template <typename T, std::size_t N, std::size_t K, typename Indices,
+            typename Pointers>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<N, K, 1>::value>::type
+  run(const ColVector<T, N> &a,
+      const CompiledSparseMatrix<T, N, K, Indices, Pointers> &B,
+      ColVector<T, K> &y) {
+    IndexRange::apply<N>([&](std::size_t n) {
+      const auto i = N - 1 - n;
+      SparseRows::slots<Pointers, N>(i, [&](std::size_t p) {
+        y[SparseRows::column<Indices, Pointers>(i, p)] += B.values[p] * a[i];
+      });
+    });
   }
 };
 
@@ -1133,12 +1526,36 @@ template <bool TransposeInput> struct DenseSparse {
 
   template <typename T, std::size_t ARow, std::size_t AColumn, std::size_t N,
             std::size_t M, std::size_t K, typename Indices, typename Pointers>
-  static void run(const Matrix<T, ARow, AColumn> &A,
-                  const CompiledSparseMatrix<T, N, K, Indices, Pointers> &B,
-                  Matrix<T, M, K> &Y) {
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<M, N, K>::value)>::type
+  run(const Matrix<T, ARow, AColumn> &A,
+      const CompiledSparseMatrix<T, N, K, Indices, Pointers> &B,
+      Matrix<T, M, K> &Y) {
     static_assert(RowUnroll::UsedIndexBounds<Indices, Pointers, K>::rows(0, N),
                   "CSR column index outside dense output column range");
     rows(A, B, Y, typename MakeIndexPack<N>::type{});
+  }
+  template <typename T, std::size_t ARow, std::size_t AColumn, std::size_t N,
+            std::size_t M, std::size_t K, typename Indices, typename Pointers>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<M, N, K>::value>::type
+  run(const Matrix<T, ARow, AColumn> &A,
+      const CompiledSparseMatrix<T, N, K, Indices, Pointers> &B,
+      Matrix<T, M, K> &Y) {
+    static_assert(
+        SparseRows::CachedRows<RowUnroll::UsedIndexBounds<Indices, Pointers, K>,
+                               0, N>::value,
+        "CSR column index outside dense output column range");
+    IndexRange::apply_matrix_reverse<N, M>([&](std::size_t inner,
+                                               std::size_t i) {
+      SparseRows::slots<Pointers, N>(inner, [&](std::size_t p) {
+        const auto j = SparseRows::column<Indices, Pointers>(inner, p);
+        assign<T>(Y(i, j), static_cast<T>(Y(i, j)) +
+                               B.values[p] * static_cast<T>(TransposeInput
+                                                                ? A(inner, i)
+                                                                : A(i, inner)));
+      });
+    });
   }
 };
 
@@ -1171,11 +1588,33 @@ struct SparseDenseTranspose {
 
   template <typename T, std::size_t M, std::size_t N, std::size_t K,
             typename Indices, typename Pointers>
-  static void run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &A,
-                  const Matrix<T, K, N> &B, Matrix<T, M, K> &Y) {
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<M, N, K>::value)>::type
+  run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &A,
+      const Matrix<T, K, N> &B, Matrix<T, M, K> &Y) {
     static_assert(RowUnroll::UsedIndexBounds<Indices, Pointers, N>::rows(0, M),
                   "CSR column index outside dense input column range");
     columns(A, B, Y, typename MakeIndexPack<K>::type{});
+  }
+  template <typename T, std::size_t M, std::size_t N, std::size_t K,
+            typename Indices, typename Pointers>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<M, N, K>::value>::type
+  run(const CompiledSparseMatrix<T, M, N, Indices, Pointers> &A,
+      const Matrix<T, K, N> &B, Matrix<T, M, K> &Y) {
+    static_assert(
+        SparseRows::CachedRows<RowUnroll::UsedIndexBounds<Indices, Pointers, N>,
+                               0, M>::value,
+        "CSR column index outside dense input column range");
+    IndexRange::apply_matrix_reverse<K, M>([&](std::size_t j, std::size_t i) {
+      T sum = static_cast<T>(0);
+      SparseRows::slots<Pointers, M>(i, [&](std::size_t p) {
+        sum +=
+            A.values[p] *
+            static_cast<T>(B(j, SparseRows::column<Indices, Pointers>(i, p)));
+      });
+      Y(i, j) = sum;
+    });
   }
 };
 
@@ -1197,10 +1636,27 @@ struct DenseSparseTranspose {
 
   template <typename T, std::size_t M, std::size_t N, std::size_t K,
             typename Indices, typename Pointers>
-  static void run(const Matrix<T, M, K> &A,
-                  const CompiledSparseMatrix<T, N, K, Indices, Pointers> &B,
-                  Matrix<T, M, N> &Y) {
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<M, N, K>::value)>::type
+  run(const Matrix<T, M, K> &A,
+      const CompiledSparseMatrix<T, N, K, Indices, Pointers> &B,
+      Matrix<T, M, N> &Y) {
     rows(A, B, Y, typename MakeIndexPack<N>::type{});
+  }
+  template <typename T, std::size_t M, std::size_t N, std::size_t K,
+            typename Indices, typename Pointers>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<M, N, K>::value>::type
+  run(const Matrix<T, M, K> &A,
+      const CompiledSparseMatrix<T, N, K, Indices, Pointers> &B,
+      Matrix<T, M, N> &Y) {
+    IndexRange::apply_matrix_reverse<N, M>([&](std::size_t j, std::size_t i) {
+      T sum = static_cast<T>(0);
+      SparseRows::slots<Pointers, N>(j, [&](std::size_t p) {
+        sum += B.values[p] * A(i, SparseRows::column<Indices, Pointers>(j, p));
+      });
+      Y(i, j) = sum;
+    });
   }
 };
 
@@ -1233,11 +1689,32 @@ struct SparseTransposeDense {
 
   template <typename T, std::size_t N, std::size_t M, std::size_t K,
             typename Indices, typename Pointers>
-  static void run(const CompiledSparseMatrix<T, N, M, Indices, Pointers> &A,
-                  const Matrix<T, N, K> &B, Matrix<T, M, K> &Y) {
+  static typename std::enable_if<!(IndexRange::UsePack<T>::value &&
+                                   SparseRows::UseShared<M, N, K>::value)>::type
+  run(const CompiledSparseMatrix<T, N, M, Indices, Pointers> &A,
+      const Matrix<T, N, K> &B, Matrix<T, M, K> &Y) {
     static_assert(RowUnroll::UsedIndexBounds<Indices, Pointers, M>::rows(0, N),
                   "CSR column index outside dense output row range");
     columns(A, B, Y, typename MakeIndexPack<K>::type{});
+  }
+  template <typename T, std::size_t N, std::size_t M, std::size_t K,
+            typename Indices, typename Pointers>
+  static typename std::enable_if<IndexRange::UsePack<T>::value &&
+                                 SparseRows::UseShared<M, N, K>::value>::type
+  run(const CompiledSparseMatrix<T, N, M, Indices, Pointers> &A,
+      const Matrix<T, N, K> &B, Matrix<T, M, K> &Y) {
+    static_assert(
+        SparseRows::CachedRows<RowUnroll::UsedIndexBounds<Indices, Pointers, M>,
+                               0, N>::value,
+        "CSR column index outside dense output row range");
+    IndexRange::apply_matrix_reverse<K, N>(
+        [&](std::size_t j, std::size_t inner) {
+          SparseRows::slots<Pointers, N>(inner, [&](std::size_t p) {
+            const auto i = SparseRows::column<Indices, Pointers>(inner, p);
+            assign<T>(Y(i, j), static_cast<T>(Y(i, j)) +
+                                   A.values[p] * static_cast<T>(B(inner, j)));
+          });
+        });
   }
 };
 
@@ -1256,6 +1733,7 @@ template <typename T, std::size_t M, std::size_t N, typename Indices,
 struct Descriptor<CompiledSparseMatrix<T, M, N, Indices, Pointers>> {
   using Index = Indices;
   using Pointer = Pointers;
+  using Value = T;
   using SmallFloatKernel = UseSmallFloatKernel<T, M, N, 1, Pointers>;
   static constexpr std::size_t rows = M;
   static constexpr std::size_t columns = N;
@@ -1505,6 +1983,144 @@ struct RowTraversal<Operation, A, B, Output, BRow, IndexPack<Rows...>> {
   }
 };
 
+/** @brief Determine the furthest stored column above/below a row of A.
+ *
+ * If B's row spans columns [lo,hi], only A rows between lo-upper and
+ * hi+lower can contribute to A*B^T. The bounds hold for unsorted and repeated
+ * CSR columns. In particular, diagonal operands need only one row pair.
+ */
+template <class A, bool Lower> struct Bandwidth : SparseRows::Widest {
+  using I = typename A::Index;
+  using P = typename A::Pointer;
+  static constexpr std::size_t difference(std::size_t row, std::size_t col) {
+    return Lower ? (row > col ? row - col : 0) : (col > row ? col - row : 0);
+  }
+  static constexpr std::size_t entries(std::size_t row, std::size_t first,
+                                       std::size_t end) {
+    return first == end ? 0
+           : end - first == 1
+               ? difference(row, I::list[first])
+               : SparseRows::maximum(
+                     entries(row, first, first + (end - first) / 2),
+                     entries(row, first + (end - first) / 2, end));
+  }
+  static constexpr std::size_t row(std::size_t r, std::size_t first,
+                                   std::size_t end) {
+    return first == end ? 0
+           : IndexRange::SparseColumns<I, P>::contiguous
+               ? SparseRows::maximum(
+                     difference(r, SparseRows::column<I, P>(r, first)),
+                     difference(r, SparseRows::column<I, P>(r, end - 1)))
+               : entries(r, first, end);
+  }
+  static constexpr std::size_t rows(std::size_t first, std::size_t end) {
+    return first == end ? 0
+           : end - first == 1
+               ? row(first, P::list[first], P::list[end])
+               : SparseRows::maximum(rows(first, first + (end - first) / 2),
+                                     rows(first + (end - first) / 2, end));
+  }
+};
+
+/** @brief Apply the product after reading the current sparse output value. */
+template <class O, class Out, class T>
+inline void add_product(Out &out, std::size_t row, std::size_t col,
+                        const T &left, const T &right) {
+  SparseRows::update<typename O::Index, typename O::Pointer, O::rows>(
+      out.values, row, col,
+      [&](const T &previous) { return previous + left * right; });
+}
+
+/** @brief Reuse CSR row and slot packs for ordinary and left-transposed
+ * products. */
+template <Kind Operation> struct SharedProduct {
+  template <class A, class B, class Output>
+  static void run(const A &a, const B &b, Output &out) {
+    using AD = Descriptor<A>;
+    using BD = Descriptor<B>;
+    using OD = Descriptor<Output>;
+    using AP = typename AD::Pointer;
+    using AI = typename AD::Index;
+    using BP = typename BD::Pointer;
+    using BI = typename BD::Index;
+    IndexRange::apply<AD::rows>([&](std::size_t n) {
+      const auto i = AD::rows - 1 - n;
+      SparseRows::slots<AP, AD::rows>(i, [&](std::size_t ap) {
+        const auto j = SparseRows::column<AI, AP>(i, ap);
+        const auto br = Operation == Ordinary ? j : i;
+        const auto r = Operation == Ordinary ? i : j;
+        SparseRows::slots<BP, BD::rows>(br, [&](std::size_t bp) {
+          add_product<OD>(out, r, SparseRows::column<BI, BP>(br, bp),
+                          a.values[ap], b.values[bp]);
+        });
+      });
+    });
+  }
+};
+
+/** @brief Visit B rows then eligible A rows in their original descending order.
+ */
+template <> struct SharedProduct<TransposeRight> {
+  template <class A, class B, class Output>
+  static void run(const A &a, const B &b, Output &out) {
+    using AD = Descriptor<A>;
+    using BD = Descriptor<B>;
+    using OD = Descriptor<Output>;
+    using AP = typename AD::Pointer;
+    using AI = typename AD::Index;
+    using BP = typename BD::Pointer;
+    using BI = typename BD::Index;
+    constexpr auto lower =
+        SparseRows::CachedRows<Bandwidth<AD, true>, 0, AD::rows>::value;
+    constexpr auto upper =
+        SparseRows::CachedRows<Bandwidth<AD, false>, 0, AD::rows>::value;
+    IndexRange::apply<BD::rows>([&](std::size_t n) {
+      const auto j = BD::rows - 1 - n;
+      if (BP::list[j] == BP::list[j + 1])
+        return;
+      std::size_t lo = SparseRows::column<BI, BP>(j, BP::list[j]), hi = lo;
+      SparseRows::slots<BP, BD::rows>(j, [&](std::size_t bp) {
+        const auto c = SparseRows::column<BI, BP>(j, bp);
+        if (c < lo)
+          lo = c;
+        if (c > hi)
+          hi = c;
+      });
+      const auto first = lo > upper ? lo - upper : 0;
+      const auto end =
+          hi >= AD::rows || lower >= AD::rows - hi ? AD::rows : hi + lower + 1;
+      if (first >= end)
+        return;
+      IndexRange::apply_span<AD::rows>(0, end - first, [&](std::size_t k) {
+        const auto i = end - 1 - k;
+        SparseRows::slots<AP, AD::rows>(i, [&](std::size_t ap) {
+          SparseRows::matching<BI, BP, BD::rows>(
+              j, SparseRows::column<AI, AP>(i, ap), [&](std::size_t bp) {
+                add_product<OD>(out, i, j, a.values[ap], b.values[bp]);
+              });
+        });
+      });
+    });
+  }
+};
+
+/** @brief Validate stored indices only when the large product kernel is
+ * eligible. */
+template <class AD, class BD, bool Large>
+struct ValidSharedProduct : std::false_type {};
+template <class AD, class BD>
+struct ValidSharedProduct<AD, BD, true>
+    : std::integral_constant<
+          bool,
+          SparseRows::CachedRows<
+              RowUnroll::UsedIndexBounds<typename AD::Index,
+                                         typename AD::Pointer, AD::columns>,
+              0, AD::rows>::value &&
+              SparseRows::CachedRows<
+                  RowUnroll::UsedIndexBounds<typename BD::Index,
+                                             typename BD::Pointer, BD::columns>,
+                  0, BD::rows>::value> {};
+
 template <Kind Operation> struct Dispatch {
   template <typename A, typename B, typename Output, std::size_t... Columns>
   static void columns(const A &a, const B &b, Output &out,
@@ -1523,11 +2139,33 @@ template <Kind Operation> struct Dispatch {
   }
 
   template <typename A, typename B, typename Output>
-  static void run(const A &a, const B &b, Output &out) {
+  static void run_coordinate(const A &a, const B &b, Output &out) {
     columns(a, b, out,
             typename MakeIndexPack < Operation == TransposeRight
                 ? Descriptor<B>::rows
                 : 1 > ::type{});
+  }
+  template <class A, class B, class Output>
+  static void run(const A &a, const B &b, Output &out) {
+    using AD = Descriptor<A>;
+    using BD = Descriptor<B>;
+    constexpr std::size_t K =
+        Operation == TransposeRight ? BD::rows : BD::columns;
+    constexpr bool large =
+        IndexRange::UsePack<typename AD::Value>::value &&
+        SparseRows::UseShared<AD::rows, AD::columns, K>::value;
+    using Shared = ValidSharedProduct<AD, BD, large>;
+    run_selected(a, b, out, std::integral_constant<bool, Shared::value>{});
+  }
+  template <class A, class B, class Output>
+  static void run_selected(const A &a, const B &b, Output &out,
+                           std::true_type) {
+    SharedProduct<Operation>::run(a, b, out);
+  }
+  template <class A, class B, class Output>
+  static void run_selected(const A &a, const B &b, Output &out,
+                           std::false_type) {
+    run_coordinate(a, b, out);
   }
 };
 

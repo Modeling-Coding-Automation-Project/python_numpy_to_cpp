@@ -240,11 +240,27 @@ public:
     }
   };
 
+  /** @brief Fill stored slots in descending order using reusable index packs.
+   */
+  struct SharedFill {
+    template <typename U, std::size_t O, std::size_t P, typename CI,
+              typename CP>
+    static void compute(CompiledSparseMatrix<U, O, P, CI, CP> &out,
+                        const U &value) {
+      IndexRange::apply<CP::list[O]>(
+          [&](std::size_t i) { out.values[CP::list[O] - 1 - i] = value; });
+    }
+  };
+
   template <typename U, std::size_t O, std::size_t P, typename CI, typename CP>
   static inline void
   COMPILED_SPARSE_MATRIX_FULL(CompiledSparseMatrix<U, O, P, CI, CP> &Full,
                               const U &value) {
-    SparseMatrixFull<U, O, P, CI, CP, CP::list[O] - 1>::compute(Full, value);
+    using Kernel = typename std::conditional<
+        CP::list[O] == 0 || (IndexRange::UsePack<U>::value &&
+                             (O >= 256 || P >= 256 || CP::list[O] >= 512)),
+        SharedFill, SparseMatrixFull<U, O, P, CI, CP, CP::list[O] - 1>>::type;
+    Kernel::compute(Full, value);
   }
 
   static inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
@@ -368,6 +384,21 @@ public:
 
 /* Output dense matrix */
 namespace OutputDenseMatrix {
+
+/** @brief Scatter each stored row in CSR order, including repeated columns. */
+struct Shared {
+  template <typename T, std::size_t M, std::size_t N, typename I, typename P>
+  static void compute(const CompiledSparseMatrix<T, M, N, I, P> &a,
+                      Matrix<T, M, N> &out) {
+    IndexRange::apply<M>([&](std::size_t i) {
+      const auto row = M - 1 - i;
+      IndexRange::apply_span<P::list[M]>(
+          P::list[row], P::list[row + 1] - P::list[row], [&](std::size_t slot) {
+            out.data[I::list[slot]][row] = a.values[slot];
+          });
+    });
+  }
+};
 
 // Start < End (Core)
 template <typename T, std::size_t M, std::size_t N, typename CSRIndices,
@@ -533,7 +564,10 @@ inline void
 compute(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &mat,
         Matrix<T, M, N> &result) {
 
-  Column<T, M, N, CSRIndices, CSRPointers, M - 1>::compute(mat, result);
+  using Kernel = typename std::conditional<
+      IndexRange::UsePack<T>::value && (M >= 256 || N >= 256), Shared,
+      Column<T, M, N, CSRIndices, CSRPointers, M - 1>>::type;
+  Kernel::compute(mat, result);
 }
 
 } // namespace OutputDenseMatrix
@@ -2147,6 +2181,17 @@ inline auto output_matrix_transpose(
 /* Convert Real Matrix to Complex Matrix */
 namespace ConvertRealSparseMatrixToComplex {
 
+/** @brief Convert the stored entries in descending CSR order. */
+template <std::size_t Count> struct Shared {
+  template <typename From, typename To>
+  static void compute(const From &a, To &out) {
+    IndexRange::apply<Count>([&](std::size_t k) {
+      const auto i = Count - 1 - k;
+      out.values[i].real = a.values[i];
+    });
+  }
+};
+
 /* Helper struct for unrolling the loop */
 template <typename T, std::size_t M, std::size_t N, typename CSRIndices,
           typename CSRPointers, std::size_t I>
@@ -2233,8 +2278,12 @@ inline void compute(
     CompiledSparseMatrix<Complex<T>, M, N, CSRIndices, CSRPointers>
         &To_matrix) {
 
-  Loop<T, M, N, CSRIndices, CSRPointers, CSRPointers::list[M]>::compute(
-      From_matrix, To_matrix);
+  using Kernel = typename std::conditional<
+      IndexRange::UsePack<T>::value &&
+          (M >= 256 || N >= 256 || CSRPointers::list[M] >= 512),
+      Shared<CSRPointers::list[M]>,
+      Loop<T, M, N, CSRIndices, CSRPointers, CSRPointers::list[M]>>::type;
+  Kernel::compute(From_matrix, To_matrix);
 }
 
 } // namespace ConvertRealSparseMatrixToComplex
@@ -2282,6 +2331,17 @@ convert_matrix_real_to_complex(
 
 /* Get Real Matrix from Complex Matrix */
 namespace GetRealSparseMatrixFromComplex {
+
+/** @brief Convert the stored entries in descending CSR order. */
+template <std::size_t Count> struct Shared {
+  template <typename From, typename To>
+  static void compute(const From &a, To &out) {
+    IndexRange::apply<Count>([&](std::size_t k) {
+      const auto i = Count - 1 - k;
+      out.values[i] = a.values[i].real;
+    });
+  }
+};
 
 /* Helper struct for unrolling the loop */
 template <typename T, std::size_t M, std::size_t N, typename CSRIndices,
@@ -2369,8 +2429,12 @@ compute(const CompiledSparseMatrix<Complex<T>, M, N, CSRIndices, CSRPointers>
             &From_matrix,
         CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &To_matrix) {
 
-  Loop<T, M, N, CSRIndices, CSRPointers, CSRPointers::list[M]>::compute(
-      From_matrix, To_matrix);
+  using Kernel = typename std::conditional<
+      IndexRange::UsePack<T>::value &&
+          (M >= 256 || N >= 256 || CSRPointers::list[M] >= 512),
+      Shared<CSRPointers::list[M]>,
+      Loop<T, M, N, CSRIndices, CSRPointers, CSRPointers::list[M]>>::type;
+  Kernel::compute(From_matrix, To_matrix);
 }
 
 } // namespace GetRealSparseMatrixFromComplex
@@ -2418,6 +2482,17 @@ get_real_matrix_from_complex_matrix(
 
 /* Get Imag Matrix from Complex Matrix */
 namespace GetImagSparseMatrixFromComplex {
+
+/** @brief Convert the stored entries in descending CSR order. */
+template <std::size_t Count> struct Shared {
+  template <typename From, typename To>
+  static void compute(const From &a, To &out) {
+    IndexRange::apply<Count>([&](std::size_t k) {
+      const auto i = Count - 1 - k;
+      out.values[i] = a.values[i].imag;
+    });
+  }
+};
 
 /* Helper struct for unrolling the loop */
 template <typename T, std::size_t M, std::size_t N, typename CSRIndices,
@@ -2508,8 +2583,12 @@ compute(const CompiledSparseMatrix<Complex<T>, M, N, CSRIndices, CSRPointers>
             &From_matrix,
         CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &To_matrix) {
 
-  Loop<T, M, N, CSRIndices, CSRPointers, CSRPointers::list[M]>::compute(
-      From_matrix, To_matrix);
+  using Kernel = typename std::conditional<
+      IndexRange::UsePack<T>::value &&
+          (M >= 256 || N >= 256 || CSRPointers::list[M] >= 512),
+      Shared<CSRPointers::list[M]>,
+      Loop<T, M, N, CSRIndices, CSRPointers, CSRPointers::list[M]>>::type;
+  Kernel::compute(From_matrix, To_matrix);
 }
 
 } // namespace GetImagSparseMatrixFromComplex

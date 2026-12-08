@@ -3755,6 +3755,35 @@ void CheckPythonNumpy<T>::check_python_numpy_qr(void) {
     tester.expect_near(R_1_C.matrix.data, R_1_C_answer.matrix.data, NEAR_LIMIT_STRICT,
         "check LinalgSolverQR backward_substitution Sparse.");
 
+    // A multi-column right-hand side exercises descending rows and the
+    // existing column-count guard at the end of the triangular factor.
+    {
+        constexpr std::size_t n = 17;
+        constexpr std::size_t cols = 15;
+        Base::Matrix::Matrix<T, n, n> factor;
+        Matrix<DefDense, T, n, cols> rhs, expected, actual;
+        for (std::size_t row = 0; row < n; ++row) {
+            factor(row, row) = T(2);
+            if (row + 1 < n) {
+                factor(row, row + 1) = T(4);
+            }
+        }
+        for (std::size_t col = 0; col < cols; ++col) {
+            for (std::size_t count = n; count > 0; --count) {
+                const std::size_t row = count - 1;
+                rhs(row, col) = static_cast<T>(2 * (row + col + 1));
+                expected(row, col) = rhs(row, col) / T(2);
+                if (row + 1 < cols) {
+                    expected(row, col) -= T(2) * expected(row + 1, col);
+                }
+            }
+        }
+        const auto upper = Base::Matrix::create_UpperTriangularSparseMatrix(factor);
+        LinalgQR_Operation::backward_substitution(upper, rhs, actual, division_min);
+        tester.expect_near(actual.matrix.data, expected.matrix.data, T(0),
+                           "check blocked backward substitution on multiple right-hand sides.");
+    }
+
     /* QR分解 矩形行列 */
     Matrix<DefDense, T, 4, 3> AL({ {1, 2, 3}, {5, 4, 6}, {9, 8, 7}, {2, 2, 3} });
 
@@ -6134,5 +6163,68 @@ void CheckPythonNumpy<T>::check_dot(void) {
     expect_matrix(tester, dot(short_matrix, short_matrix), {{2, 2}, {2, 2}}, "narrow integer matrix dot wraps");
     tester.throw_error_if_test_failed();
 }
+
+/** @brief Check pack boundaries, accumulation order and structural zero handling. */
+#ifndef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
+inline void check_large_numpy_traversal() {
+    using namespace PythonNumpy;
+    MCAPTester<double> tester;
+    DenseMatrix_Type<float, 2, 257> a;
+    a.fill(0.0f);
+    a(0, 256) = 3.0f;
+    a(1, 0) = -2.0f;
+    a(1, 256) = 4.0f;
+    const auto cumulative = cumsum(a);
+    const auto across = cumsum_axis1(a);
+    const auto down = diff_axis0(a);
+    const auto locations = nonzero(a);
+    tester.expect_near(cumulative(256, 0) == 3 && cumulative(257, 0) == 1 && cumulative(513, 0) == 5 &&
+                           across(1, 256) == 2 && down(0, 0) == -2 && down(0, 256) == 1,
+                       true, 0, "Packed row boundaries");
+    tester.expect_near(locations.count == 3 && locations.rows[0] == 0 && locations.cols[0] == 256 &&
+                           locations.rows[1] == 1 && locations.cols[1] == 0 && locations.cols[2] == 256,
+                       true, 0, "Packed nonzero visits logical row order");
+
+    DiagMatrix_Type<float, 65> diagonal;
+    diagonal.fill(-2.0f);
+    const auto bounded = clip(diagonal, 1.0f, 3.0f);
+    const auto selected = where(diagonal, diagonal, 7.0f);
+    tester.expect_near(bounded(0, 64) == 1 && bounded(64, 64) == 1 && selected(64, 64) == -2 &&
+                           selected(0, 64) == 7,
+                       true, 0, "Packed structural zeros");
+
+    DenseMatrix_Type<float, 257, 1> values, ones;
+    values.fill(0.0f);
+    ones.fill(1.0f);
+    values(0, 0) = 1e20f;
+    values(1, 0) = -1e20f;
+    values(256, 0) = 1.0f;
+    tester.expect_near(dot(values, ones) == 1 && inner_product(values, ones) == 0, true, 0,
+                       "Packed dot and inner_product retain their respective sum orders");
+    const auto kernel = make_DenseMatrix<3, 1>(1.0f, -2.0f, 3.0f);
+    const auto full = convolve_full(ones, kernel);
+    tester.expect_near(full(0, 0) == 1 && full(1, 0) == -1 && full(256, 0) == 2 && full(257, 0) == 1 &&
+                           full(258, 0) == 3,
+                       true, 0, "Packed partial convolution spans");
+    using TopLeft = DiagMatrix_Type<float, 2>;
+    using TopRight = DenseMatrix_Type<float, 2, 255>;
+    using BottomLeft = DenseMatrix_Type<float, 1, 2>;
+    using Corner = DenseMatrix_Type<float, 1, 255>;
+    using Blocks = AugmentedMatrix<std::tuple<TopLeft, TopRight, BottomLeft, Corner>, 2, 2>;
+    Blocks blocks(make_DiagMatrix<2>(-2.0f, -2.0f), make_DenseMatrixFull<2, 255>(3.0f),
+                  make_DenseMatrixFull<1, 2>(4.0f), make_DenseMatrixFull<1, 255>(5.0f));
+    auto assembled = blocks.to_matrix<DenseMatrix_Type<float, 3, 257>>();
+    tester.expect_near(assembled(0, 1) == 0 && assembled(1, 1) == -2 && assembled(1, 256) == 3 &&
+                           assembled(2, 1) == 4 && assembled(2, 256) == 5,
+                       true, 0, "Mixed augmented blocks at both row and column boundaries");
+    assembled.fill(6.0f);
+    substitute_matrix(blocks, assembled);
+    const auto negated = (-blocks).to_matrix<DenseMatrix_Type<float, 3, 257>>();
+    tester.expect_near(negated(0, 1) == 0 && negated(1, 1) == -6 && negated(1, 256) == -6 &&
+                           negated(2, 1) == -6 && negated(2, 256) == -6,
+                       true, 0, "Augmented writes respect each block's structural zeros");
+    tester.throw_error_if_test_failed();
+}
+#endif
 
 #endif // CHECK_PYTHON_NUMPY_HPP_

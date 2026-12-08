@@ -18,7 +18,6 @@
 #include "base_matrix_numerical.hpp"
 
 #include <array>
-#include <cstddef>
 #include <limits>
 #include <tuple>
 #include <type_traits>
@@ -142,6 +141,30 @@ template <typename T, std::size_t N> struct Loop<T, N, N> {
   static inline void clear_inactive(Vector<T, N> &, std::size_t) {}
 };
 
+/** @brief Large vector operations use fixed packs with the same active prefix.
+ */
+template <typename T, std::size_t N> struct Shared {
+  static void clear(Vector<T, N> &out) {
+    IndexRange::apply<N>([&](std::size_t i) { out[i] = T(); });
+  }
+  static void copy_active(const Vector<T, N> &in, Vector<T, N> &out,
+                          std::size_t active) {
+    IndexRange::apply<N>([&](std::size_t i) {
+      if (i < active)
+        out[i] = in[i];
+    });
+  }
+  static void clear_inactive(Vector<T, N> &out, std::size_t active) {
+    IndexRange::apply<N>([&](std::size_t i) {
+      if (i >= active)
+        out[i] = T();
+    });
+  }
+};
+template <typename T, std::size_t N>
+using Traversal =
+    IndexRange::SelectTraversal<T, N, 1, 1, Shared<T, N>, Loop<T, N, 0>>;
+
 } // namespace VectorSubspace
 
 /* Column-major multiplication; preserve the ascending accumulation order. */
@@ -241,6 +264,25 @@ struct Column<T, N, N, FullSize> {
                              Vector<T, N> &, std::size_t) {}
 };
 
+/** @brief Adds active matrix columns in the same order as the coordinate
+ * kernel. */
+template <typename T, std::size_t N, bool Full> struct SharedColumn {
+  static void compute(const Matrix<T, N, N> &matrix, const Vector<T, N> &input,
+                      Vector<T, N> &output, std::size_t active) {
+    IndexRange::apply<N>([&](std::size_t j) {
+      if (Full || j < active) {
+        IndexRange::apply<N>([&](std::size_t i) {
+          if (Full || i < active)
+            output[i] += matrix(i, j) * input[j];
+        });
+      }
+    });
+  }
+};
+template <typename T, std::size_t N, bool Full>
+using Traversal =
+    IndexRange::SelectTraversal<T, N, N, 1, SharedColumn<T, N, Full>,
+                                Column<T, N, 0, Full>>;
 /**
  * @brief Computes the dense product in the leading active subspace.
  *
@@ -257,11 +299,11 @@ struct Column<T, N, N, FullSize> {
 template <typename T, std::size_t N>
 inline void compute(const Matrix<T, N, N> &matrix, const Vector<T, N> &input,
                     Vector<T, N> &output, std::size_t active_size) {
-  VectorSubspace::Loop<T, N, 0>::clear(output);
+  VectorSubspace::Traversal<T, N>::clear(output);
   if (active_size == N) {
-    Column<T, N, 0, true>::compute(matrix, input, output, active_size);
+    Traversal<T, N, true>::compute(matrix, input, output, active_size);
   } else {
-    Column<T, N, 0, false>::compute(matrix, input, output, active_size);
+    Traversal<T, N, false>::compute(matrix, input, output, active_size);
   }
 }
 
@@ -365,6 +407,21 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, N> {
   static inline void compute(const Matrix<T, M, N> &, const Vector<T, M> &,
                              Vector<T, N> &) {}
 };
+
+/** @brief Shares the expansion of each fixed-size row or column. */
+template <typename T, std::size_t M, std::size_t N> struct Shared {
+  static void compute(const Matrix<T, M, N> &matrix, const Vector<T, M> &input,
+                      Vector<T, N> &out) {
+    IndexRange::apply<N>([&](std::size_t j) {
+      out[j] = T();
+      IndexRange::apply<M>(
+          [&](std::size_t i) { out[j] += matrix(i, j) * input[i]; });
+    });
+  }
+};
+template <typename T, std::size_t M, std::size_t N>
+using Traversal = IndexRange::SelectTraversal<T, M, N, 1, Shared<T, M, N>,
+                                              Column<T, M, N, 0>>;
 
 } // namespace DenseTransposeMultiply
 
@@ -517,6 +574,27 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, N> {
                              Matrix<T, N, N> &, Vector<T, N> &) {}
 };
 
+/** @brief Shares the expansion of each fixed-size row or column. */
+template <typename T, std::size_t M, std::size_t N> struct Shared {
+  static void compute(const Matrix<T, M, N> &matrix, const Vector<T, M> &rhs,
+                      Matrix<T, N, N> &gram, Vector<T, N> &normal_rhs) {
+    IndexRange::apply<N>([&](std::size_t j) {
+      IndexRange::apply<N>([&](std::size_t i) {
+        gram(i, j) = T();
+        IndexRange::apply<M>([&](std::size_t row) {
+          gram(i, j) += matrix(row, i) * matrix(row, j);
+        });
+      });
+      normal_rhs[j] = T();
+      IndexRange::apply<M>(
+          [&](std::size_t row) { normal_rhs[j] += matrix(row, j) * rhs[row]; });
+    });
+  }
+};
+template <typename T, std::size_t M, std::size_t N>
+using Traversal = IndexRange::SelectTraversal<T, M, N, N, Shared<T, M, N>,
+                                              Column<T, M, N, 0>>;
+
 } // namespace DenseNormalEquations
 
 /* Clear the Gram matrix and normal RHS before accumulating sparse rows. */
@@ -592,6 +670,19 @@ template <typename T, std::size_t N> struct Column<T, N, N> {
    */
   static inline void compute(Matrix<T, N, N> &, Vector<T, N> &) {}
 };
+
+/** @brief Shares the expansion of each fixed-size row or column. */
+template <typename T, std::size_t N> struct Shared {
+  static void compute(Matrix<T, N, N> &gram, Vector<T, N> &normal_rhs) {
+    IndexRange::apply<N>([&](std::size_t j) {
+      IndexRange::apply<N>([&](std::size_t i) { gram(i, j) = T(); });
+      normal_rhs[j] = T();
+    });
+  }
+};
+template <typename T, std::size_t N>
+using Traversal =
+    IndexRange::SelectTraversal<T, N, N, 1, Shared<T, N>, Column<T, N, 0>>;
 
 } // namespace ZeroNormalEquations
 
@@ -717,6 +808,24 @@ template <typename T, std::size_t M, std::size_t N> struct Row<T, M, N, M> {
                              const Vector<T, N> &, Vector<T, N> &) {}
 };
 
+/** @brief Shares the expansion of each fixed-size row or column. */
+template <typename T, std::size_t M, std::size_t N> struct Shared {
+  static void compute(const Matrix<T, M, N> &matrix, const Vector<T, M> &rhs,
+                      const Vector<T, N> &solution,
+                      Vector<T, N> &stationarity) {
+    IndexRange::apply<M>([&](std::size_t row) {
+      T residual = rhs[row];
+      IndexRange::apply<N>(
+          [&](std::size_t j) { residual -= matrix(row, j) * solution[j]; });
+      IndexRange::apply<N>(
+          [&](std::size_t j) { stationarity[j] += matrix(row, j) * residual; });
+    });
+  }
+};
+template <typename T, std::size_t M, std::size_t N>
+using Traversal =
+    IndexRange::SelectTraversal<T, M, N, 1, Shared<T, M, N>, Row<T, M, N, 0>>;
+
 } // namespace DenseNormalResidual
 
 /* First product A*x for the dense normal operator. */
@@ -808,9 +917,47 @@ template <typename T, std::size_t M, std::size_t N> struct Row<T, M, N, M> {
                              Vector<T, M> &) {}
 };
 
+/** @brief Shares the expansion of each fixed-size row or column. */
+template <typename T, std::size_t M, std::size_t N> struct Shared {
+  static void compute(const Matrix<T, M, N> &matrix, const Vector<T, N> &input,
+                      Vector<T, M> &intermediate) {
+    IndexRange::apply<M>([&](std::size_t i) {
+      IndexRange::apply<N>(
+          [&](std::size_t j) { intermediate[i] += matrix(i, j) * input[j]; });
+    });
+  }
+};
+template <typename T, std::size_t M, std::size_t N>
+using Traversal =
+    IndexRange::SelectTraversal<T, M, N, 1, Shared<T, M, N>, Row<T, M, N, 0>>;
+
 } // namespace DenseNormalProduct
 
 /* Sparse matrix-vector multiplication in the leading active subspace. */
+/** @brief Dispatches rows by their length so equal CSR spans share code.
+ * Row numbers and offsets are arguments; values and duplicated indices are
+ * consumed in their original ascending storage order.
+ */
+template <typename Pointers, std::size_t Rows, typename Operation>
+struct SharedSparseRows {
+  template <std::size_t... I, typename... Args>
+  static void visit(TemplatesOperation::SparseDetail::IndexPack<I...>,
+                    Args &...args) {
+    const int ordered[] = {
+        0,
+        (static_cast<void>(
+             Operation::template row<Pointers::list[I + 1] - Pointers::list[I]>(
+                 I, Pointers::list[I], args...)),
+         0)...};
+    (void)ordered;
+  }
+  template <typename... Args> static void compute(Args &...args) {
+    visit(
+        typename TemplatesOperation::SparseDetail::MakeIndexPack<Rows>::type{},
+        args...);
+  }
+};
+
 namespace SparseMultiply {
 
 /**
@@ -926,6 +1073,33 @@ struct Row<T, N, CSRIndicesType, CSRPointersType, N> {
       const CompiledSparseMatrix<T, N, N, CSRIndicesType, CSRPointersType> &,
       const Vector<T, N> &, Vector<T, N> &, std::size_t) {}
 };
+
+/** @brief Evaluates each CSR row using a shared fixed-length range. */
+template <typename T, std::size_t N, typename Indices, typename Pointers>
+struct Shared {
+  template <std::size_t Count>
+  static void
+  row(std::size_t i, std::size_t first,
+      const CompiledSparseMatrix<T, N, N, Indices, Pointers> &matrix,
+      const Vector<T, N> &input, Vector<T, N> &out, std::size_t active) {
+    out[i] = T();
+    if (i < active) {
+      IndexRange::Range<Count>::run(first, [&](std::size_t slot) {
+        const std::size_t j =
+            IndexRange::SparseColumns<Indices, Pointers>::at(i, slot, first);
+        if (j < active)
+          out[i] += matrix.values[slot] * input[j];
+      });
+    }
+  }
+};
+template <typename T, std::size_t N, typename Indices, typename Pointers>
+using Traversal = typename std::conditional<
+    IndexRange::UsePack<T>::value &&
+        (IndexRange::UseSharedTraversal<N, N>::value ||
+         IndexRange::UseSharedTraversal<Pointers::list[N]>::value),
+    SharedSparseRows<Pointers, N, Shared<T, N, Indices, Pointers>>,
+    Row<T, N, Indices, Pointers, 0>>::type;
 
 } // namespace SparseMultiply
 
@@ -1121,6 +1295,37 @@ struct Row<T, M, N, CSRIndicesType, CSRPointersType, M> {
       const Vector<T, M> &, Matrix<T, N, N> &, Vector<T, N> &) {}
 };
 
+/** @brief Evaluates each CSR row using a shared fixed-length range. */
+template <typename T, std::size_t M, std::size_t N, typename Indices,
+          typename Pointers>
+struct Shared {
+  template <std::size_t Count>
+  static void
+  row(std::size_t i, std::size_t first,
+      const CompiledSparseMatrix<T, M, N, Indices, Pointers> &matrix,
+      const Vector<T, M> &rhs, Matrix<T, N, N> &gram,
+      Vector<T, N> &normal_rhs) {
+    IndexRange::Range<Count>::run(first, [&](std::size_t left) {
+      normal_rhs[IndexRange::SparseColumns<Indices, Pointers>::at(
+          i, left, first)] += matrix.values[left] * rhs[i];
+      IndexRange::Range<Count>::run(first, [&](std::size_t right) {
+        gram(IndexRange::SparseColumns<Indices, Pointers>::at(i, left, first),
+             IndexRange::SparseColumns<Indices, Pointers>::at(i, right,
+                                                              first)) +=
+            matrix.values[left] * matrix.values[right];
+      });
+    });
+  }
+};
+template <typename T, std::size_t M, std::size_t N, typename Indices,
+          typename Pointers>
+using Traversal = typename std::conditional<
+    IndexRange::UsePack<T>::value &&
+        (IndexRange::UseSharedTraversal<M, N>::value ||
+         IndexRange::UseSharedTraversal<Pointers::list[M]>::value),
+    SharedSparseRows<Pointers, M, Shared<T, M, N, Indices, Pointers>>,
+    Row<T, M, N, Indices, Pointers, 0>>::type;
+
 } // namespace SparseNormalEquations
 
 /* Scatter a sparse row times a scalar, preserving stored entry order. */
@@ -1240,6 +1445,30 @@ struct Row<T, M, N, CSRIndicesType, CSRPointersType, M> {
       const CompiledSparseMatrix<T, M, N, CSRIndicesType, CSRPointersType> &,
       const Vector<T, M> &, Vector<T, N> &) {}
 };
+
+/** @brief Evaluates each CSR row using a shared fixed-length range. */
+template <typename T, std::size_t M, std::size_t N, typename Indices,
+          typename Pointers>
+struct Shared {
+  template <std::size_t Count>
+  static void
+  row(std::size_t i, std::size_t first,
+      const CompiledSparseMatrix<T, M, N, Indices, Pointers> &matrix,
+      const Vector<T, M> &input, Vector<T, N> &out) {
+    IndexRange::Range<Count>::run(first, [&](std::size_t slot) {
+      out[IndexRange::SparseColumns<Indices, Pointers>::at(i, slot, first)] +=
+          matrix.values[slot] * input[i];
+    });
+  }
+};
+template <typename T, std::size_t M, std::size_t N, typename Indices,
+          typename Pointers>
+using Traversal = typename std::conditional<
+    IndexRange::UsePack<T>::value &&
+        (IndexRange::UseSharedTraversal<M, N>::value ||
+         IndexRange::UseSharedTraversal<Pointers::list[M]>::value),
+    SharedSparseRows<Pointers, M, Shared<T, M, N, Indices, Pointers>>,
+    Row<T, M, N, Indices, Pointers, 0>>::type;
 
 } // namespace SparseTransposeMultiply
 
@@ -1369,6 +1598,37 @@ struct Row<T, M, N, CSRIndicesType, CSRPointersType, M> {
       const Vector<T, M> &, const Vector<T, N> &, Vector<T, N> &) {}
 };
 
+/** @brief Evaluates each CSR row using a shared fixed-length range. */
+template <typename T, std::size_t M, std::size_t N, typename Indices,
+          typename Pointers>
+struct Shared {
+  template <std::size_t Count>
+  static void
+  row(std::size_t i, std::size_t first,
+      const CompiledSparseMatrix<T, M, N, Indices, Pointers> &matrix,
+      const Vector<T, M> &rhs, const Vector<T, N> &solution,
+      Vector<T, N> &stationarity) {
+    T residual = rhs[i];
+    IndexRange::Range<Count>::run(first, [&](std::size_t slot) {
+      residual -= matrix.values[slot] *
+                  solution[IndexRange::SparseColumns<Indices, Pointers>::at(
+                      i, slot, first)];
+    });
+    IndexRange::Range<Count>::run(first, [&](std::size_t slot) {
+      stationarity[IndexRange::SparseColumns<Indices, Pointers>::at(
+          i, slot, first)] += matrix.values[slot] * residual;
+    });
+  }
+};
+template <typename T, std::size_t M, std::size_t N, typename Indices,
+          typename Pointers>
+using Traversal = typename std::conditional<
+    IndexRange::UsePack<T>::value &&
+        (IndexRange::UseSharedTraversal<M, N>::value ||
+         IndexRange::UseSharedTraversal<Pointers::list[M]>::value),
+    SharedSparseRows<Pointers, M, Shared<T, M, N, Indices, Pointers>>,
+    Row<T, M, N, Indices, Pointers, 0>>::type;
+
 } // namespace SparseNormalResidual
 
 /* Accumulate Ax into the zero-initialized normal-operator intermediate. */
@@ -1480,6 +1740,31 @@ struct Row<T, M, N, CSRIndicesType, CSRPointersType, M> {
       const Vector<T, N> &, Vector<T, M> &) {}
 };
 
+/** @brief Evaluates each CSR row using a shared fixed-length range. */
+template <typename T, std::size_t M, std::size_t N, typename Indices,
+          typename Pointers>
+struct Shared {
+  template <std::size_t Count>
+  static void
+  row(std::size_t i, std::size_t first,
+      const CompiledSparseMatrix<T, M, N, Indices, Pointers> &matrix,
+      const Vector<T, N> &input, Vector<T, M> &intermediate) {
+    IndexRange::Range<Count>::run(first, [&](std::size_t slot) {
+      intermediate[i] += matrix.values[slot] *
+                         input[IndexRange::SparseColumns<Indices, Pointers>::at(
+                             i, slot, first)];
+    });
+  }
+};
+template <typename T, std::size_t M, std::size_t N, typename Indices,
+          typename Pointers>
+using Traversal = typename std::conditional<
+    IndexRange::UsePack<T>::value &&
+        (IndexRange::UseSharedTraversal<M, N>::value ||
+         IndexRange::UseSharedTraversal<Pointers::list[M]>::value),
+    SharedSparseRows<Pointers, M, Shared<T, M, N, Indices, Pointers>>,
+    Row<T, M, N, Indices, Pointers, 0>>::type;
+
 } // namespace SparseNormalProduct
 
 /**
@@ -1563,7 +1848,7 @@ inline void multiply(const CompiledSparseMatrix<T, N, N, CSRIndicesType,
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-  SparseMultiply::Row<T, N, CSRIndicesType, CSRPointersType, 0>::compute(
+  SparseMultiply::Traversal<T, N, CSRIndicesType, CSRPointersType>::compute(
       matrix, input, output, active_size);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
@@ -1628,8 +1913,8 @@ inline void apply_operator(const Operator &operation, const Vector<T, N> &input,
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-    VectorSubspace::Loop<T, N, 0>::copy_active(input, active_input,
-                                               active_size);
+    VectorSubspace::Traversal<T, N>::copy_active(input, active_input,
+                                                 active_size);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
     operation(active_input, output);
@@ -1643,7 +1928,7 @@ inline void apply_operator(const Operator &operation, const Vector<T, N> &input,
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-    VectorSubspace::Loop<T, N, 0>::clear_inactive(output, active_size);
+    VectorSubspace::Traversal<T, N>::clear_inactive(output, active_size);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
   }
@@ -1703,7 +1988,7 @@ inline void normal_equations(const Matrix<T, M, N> &matrix,
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-  DenseNormalEquations::Column<T, M, N, 0>::compute(matrix, right_hand_side,
+  DenseNormalEquations::Traversal<T, M, N>::compute(matrix, right_hand_side,
                                                     gram, normal_rhs);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
@@ -1760,10 +2045,11 @@ normal_equations(const CompiledSparseMatrix<T, M, N, CSRIndicesType,
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-  ZeroNormalEquations::Column<T, N, 0>::compute(gram, normal_rhs);
-  SparseNormalEquations::Row<T, M, N, CSRIndicesType, CSRPointersType,
-                             0>::compute(matrix, right_hand_side, gram,
-                                         normal_rhs);
+  ZeroNormalEquations::Traversal<T, N>::compute(gram, normal_rhs);
+  SparseNormalEquations::Traversal<T, M, N, CSRIndicesType,
+                                   CSRPointersType>::compute(matrix,
+                                                             right_hand_side,
+                                                             gram, normal_rhs);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 }
@@ -1802,8 +2088,8 @@ inline T normal_residual(const Matrix<T, M, N> &matrix,
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-  DenseNormalResidual::Row<T, M, N, 0>::compute(matrix, right_hand_side,
-                                                solution, stationarity);
+  DenseNormalResidual::Traversal<T, M, N>::compute(matrix, right_hand_side,
+                                                   solution, stationarity);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
   return Numerical::norm(stationarity);
@@ -1855,9 +2141,11 @@ inline T normal_residual(const CompiledSparseMatrix<T, M, N, CSRIndicesType,
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-  SparseNormalResidual::Row<T, M, N, CSRIndicesType, CSRPointersType,
-                            0>::compute(matrix, right_hand_side, solution,
-                                        stationarity);
+  SparseNormalResidual::Traversal<T, M, N, CSRIndicesType,
+                                  CSRPointersType>::compute(matrix,
+                                                            right_hand_side,
+                                                            solution,
+                                                            stationarity);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
   return Numerical::norm(stationarity);
@@ -1914,7 +2202,7 @@ struct NormalOperator<Matrix<T, M, N>, T, M, N> {
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-    DenseTransposeMultiply::Column<T, M, N, 0>::compute(this->matrix, input,
+    DenseTransposeMultiply::Traversal<T, M, N>::compute(this->matrix, input,
                                                         output);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
@@ -1938,8 +2226,8 @@ struct NormalOperator<Matrix<T, M, N>, T, M, N> {
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-    DenseNormalProduct::Row<T, M, N, 0>::compute(this->matrix, input,
-                                                 intermediate);
+    DenseNormalProduct::Traversal<T, M, N>::compute(this->matrix, input,
+                                                    intermediate);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
     this->transpose_multiply(intermediate, output);
@@ -1989,9 +2277,10 @@ struct NormalOperator<
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-    VectorSubspace::Loop<T, N, 0>::clear(output);
-    SparseTransposeMultiply::Row<T, M, N, CSRIndicesType, CSRPointersType,
-                                 0>::compute(this->matrix, input, output);
+    VectorSubspace::Traversal<T, N>::clear(output);
+    SparseTransposeMultiply::Traversal<T, M, N, CSRIndicesType,
+                                       CSRPointersType>::compute(this->matrix,
+                                                                 input, output);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
   }
@@ -2019,8 +2308,10 @@ struct NormalOperator<
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-    SparseNormalProduct::Row<T, M, N, CSRIndicesType, CSRPointersType,
-                             0>::compute(this->matrix, input, intermediate);
+    SparseNormalProduct::Traversal<T, M, N, CSRIndicesType,
+                                   CSRPointersType>::compute(this->matrix,
+                                                             input,
+                                                             intermediate);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
     this->transpose_multiply(intermediate, output);

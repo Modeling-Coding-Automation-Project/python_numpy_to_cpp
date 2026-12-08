@@ -24,7 +24,6 @@
 #include "python_numpy_base.hpp"
 #include "python_numpy_templates.hpp"
 
-#include <cstddef>
 #include <tuple>
 
 namespace PythonNumpy {
@@ -63,9 +62,7 @@ public:
   using SparseAvailable_Type = typename A_Type::SparseAvailable_Type;
 
   using UpperTriangular_SparseAvailable_Type =
-      CreateSparseAvailableFromIndicesAndPointers<
-          A_Type::ROWS, UpperTriangularCSRIndices<A_Type::ROWS, A_Type::ROWS>,
-          UpperTriangularCSRPointers<A_Type::ROWS, A_Type::ROWS>>;
+      Base::Matrix::UpperTriangularAvailable<A_Type::ROWS, A_Type::ROWS>;
 
 protected:
   /* Type */

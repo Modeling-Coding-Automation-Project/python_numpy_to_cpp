@@ -31,7 +31,6 @@
 #include "python_numpy_transpose_operation.hpp"
 
 #include <array>
-#include <initializer_list>
 #include <tuple>
 #include <type_traits>
 
@@ -137,25 +136,24 @@ struct Column<Out_Type, In_A_Type, In_B_Type, M, N, 0> {
   }
 };
 
-/**
- * @brief Computes the output by processing two input types element-wise.
- *
- * This function template performs a computation on two input objects, `A` and
- * `B`, and stores the result in `Out`. It ensures at compile-time that both
- * input types have the same number of columns and rows using static assertions.
- *
- * @tparam Out_Type Type of the output object.
- * @tparam In_A_Type Type of the first input object.
- * @tparam In_B_Type Type of the second input object.
- * @param[out] Out Reference to the output object where the result will be
- * stored.
- * @param[in] A Constant reference to the first input object.
- * @param[in] B Constant reference to the second input object.
- *
- * @note The function relies on a helper template `Row` to perform the actual
- * computation. The dimensions (cols and rows) are determined at compile-time
- * from `In_A_Type`. Both input types must have matching dimensions.
- */
+/** @brief Multiply corresponding cells in reverse row-major order. */
+template <class Out, class A, class B>
+inline void multiply(Out &out, const A &a, const B &b, std::true_type) {
+  static_assert(Out::ROWS >= A::ROWS && Out::COLS >= A::COLS,
+                "Output is too small");
+  NumpyMathDetail::stored_positions<true>(
+      DefDense{}, a, [&](NumpyMathDetail::Position p) {
+        MatrixTraversal::write(out, p.row, p.col,
+                               MatrixTraversal::read(a, p.row, p.col) *
+                                   MatrixTraversal::read(b, p.row, p.col));
+      });
+}
+template <class Out, class A, class B>
+inline void multiply(Out &out, const A &a, const B &b, std::false_type) {
+  Column<Out, A, B, A::ROWS, A::COLS, A::ROWS - 1>::compute(out, a, b);
+}
+
+/** @brief Select the traversal after checking the operand shapes. */
 template <typename Out_Type, typename In_A_Type, typename In_B_Type>
 inline void compute(Out_Type &Out, const In_A_Type &A, const In_B_Type &B) {
   static_assert(In_A_Type::ROWS == In_B_Type::ROWS,
@@ -166,7 +164,10 @@ inline void compute(Out_Type &Out, const In_A_Type &A, const In_B_Type &B) {
   constexpr std::size_t M = In_A_Type::ROWS;
   constexpr std::size_t N = In_A_Type::COLS;
 
-  Column<Out_Type, In_A_Type, In_B_Type, M, N, (M - 1)>::compute(Out, A, B);
+  using Shared = std::integral_constant<
+      bool, MatrixTraversal::Share<In_A_Type, In_B_Type, M, N>::value &&
+                MatrixTraversal::SupportsAccess<Out_Type>::value>;
+  multiply(Out, A, B, Shared{});
 }
 
 } // namespace ElementWiseMultiplyOperation
@@ -275,13 +276,30 @@ inline auto matrix_product(const A &a, const B &b, TransposeRight)
   return A_mul_BTranspose(a, b);
 }
 
-/**
- * @brief Accumulates a single product coordinate in ascending index order.
- * @tparam Row Output row, or zero for a scalar result.
- * @tparam Col Output column, or zero for a scalar result.
- * @tparam A Left matrix type.
- * @tparam B Right matrix type.
- */
+/** @brief Ordered dot product at one logical output coordinate. */
+template <class A, class B>
+inline typename A::Value_Complex_Type
+shared_dot(std::size_t row, std::size_t col, const A &a, const B &b) {
+  using S = Shape<A, B>;
+  using T = typename A::Value_Complex_Type;
+  constexpr bool diagonal =
+      Is_Diag_Matrix<A>::value || Is_Diag_Matrix<B>::value;
+  const auto start = Is_Diag_Matrix<A>::value   ? row
+                     : Is_Diag_Matrix<B>::value ? col
+                                                : 0;
+  T sum{};
+  Base::Matrix::IndexRange::apply<diagonal ? 1 : S::INNER>([&](std::size_t i) {
+    const auto k = start + i;
+    const T x = MatrixTraversal::read(a, S::TRANSPOSE_LEFT ? k : row,
+                                      S::TRANSPOSE_LEFT ? row : k);
+    const T y = MatrixTraversal::read(b, S::TRANSPOSE_RIGHT ? col : k,
+                                      S::TRANSPOSE_RIGHT ? k : col);
+    sum = NumpyMathDetail::add(sum, NumpyMathDetail::multiply(x, y));
+  });
+  return sum;
+}
+
+/** @brief Accumulates a single product coordinate in ascending index order. */
 template <std::size_t Row, std::size_t Col, typename A, typename B>
 struct Contraction {
   using T = typename A::Value_Complex_Type;
@@ -318,7 +336,13 @@ struct Contraction {
    * @param b Right operand.
    * @return Sum of the products, or zero for empty vectors.
    */
+  static T compute(const A &a, const B &b, std::true_type) {
+    return shared_dot(Row, Col, a, b);
+  }
   static T compute(const A &a, const B &b) {
+    return compute(a, b, MatrixTraversal::Share<A, B, COUNT>{});
+  }
+  static T compute(const A &a, const B &b, std::false_type) {
     T sum{};
     NumpyMathDetail::for_indices<COUNT, Contraction>(a, b, sum);
     return sum;
@@ -368,6 +392,10 @@ struct Product {
         result, Contraction<Row, Col, A, B>::compute(a, b));
   }
 
+  static void apply(NumpyMathDetail::Position p, Result &result, const A &a,
+                    const B &b) {
+    NumpyMathDetail::write_stored(result, p, shared_dot(p.row, p.col, a, b));
+  }
   /**
    * @brief Computes stored coordinates with modular integer or boolean
    * arithmetic.
@@ -377,7 +405,8 @@ struct Product {
    */
   static Result compute(const A &a, const B &b, std::true_type) {
     Result result;
-    NumpyMathDetail::visit_stored<Product>(result, a, b);
+    using Shared = MatrixTraversal::Share<A, B, Result::ROWS, Result::COLS>;
+    NumpyMathDetail::visit_stored_impl<Product>(Shared{}, result, a, b);
     return result;
   }
 
@@ -463,6 +492,36 @@ struct Accumulate {
   }
 };
 
+template <class T, class A, class B>
+inline void accumulate(T &sum, const A &a, const B &b, std::false_type) {
+  NumpyMathDetail::for_indices<A::ROWS * A::COLS, Accumulate>(sum, a, b);
+}
+/** @brief Add a product in its promoted type and convert back to the left
+ * element type. */
+template <class T, class A, class B>
+inline void add_entry(T &sum, const A &a, const B &b,
+                      NumpyMathDetail::Position p) {
+  const auto x = MatrixTraversal::read(a, p.row, p.col);
+  const auto y = MatrixTraversal::read(b, p.row, p.col);
+  using Product = decltype(x * y);
+  const auto term = NumpyMathDetail::multiply(static_cast<Product>(x),
+                                              static_cast<Product>(y));
+  sum = static_cast<T>(NumpyMathDetail::add(static_cast<Product>(sum), term));
+}
+/** @brief Retain the boolean reduction's short-circuit evaluation. */
+template <class A, class B>
+inline void add_entry(bool &sum, const A &a, const B &b,
+                      NumpyMathDetail::Position p) {
+  sum = sum || (static_cast<bool>(MatrixTraversal::read(a, p.row, p.col)) &&
+                static_cast<bool>(MatrixTraversal::read(b, p.row, p.col)));
+}
+template <class T, class A, class B>
+inline void accumulate(T &sum, const A &a, const B &b, std::true_type) {
+  NumpyMathDetail::stored_positions<true>(
+      DefDense{}, a,
+      [&](NumpyMathDetail::Position p) { add_entry(sum, a, b, p); });
+}
+
 } // namespace InnerProductOperation
 
 /**
@@ -486,13 +545,24 @@ inline auto inner_product(const A &a, const B &b) -> typename A::Value_Type {
                     !Base::Matrix::Is_Complex_Type<Right>::value,
                 "inner_product does not support complex elements.");
   typename A::Value_Type sum{};
-  NumpyMathDetail::for_indices<A::ROWS * A::COLS,
-                               InnerProductOperation::Accumulate>(sum, a, b);
+  InnerProductOperation::accumulate(
+      sum, a, b, MatrixTraversal::Share<A, B, A::ROWS, A::COLS>{});
   return sum;
 }
 
 /* Get */
 namespace GetDenseMatrixOperation {
+
+/** @brief Copy one matrix column in descending row order. */
+template <std::size_t COL> struct SharedGetRow {
+  template <typename A, typename Y> static void compute(const A &a, Y &y) {
+    static_assert(COL < A::COLS, "Column index out of range");
+    Base::Matrix::IndexRange::apply<A::ROWS>([&](std::size_t k) {
+      const auto row = A::ROWS - 1 - k;
+      MatrixTraversal::write(y, row, 0, MatrixTraversal::read(a, row, COL));
+    });
+  }
+};
 
 template <typename T, std::size_t M, std::size_t N, std::size_t COL,
           std::size_t COL_Index>
@@ -573,7 +643,12 @@ inline auto get_row(const DenseMatrix_Type<T, M, N> &matrix)
 
   DenseMatrix_Type<T, M, 1> result;
 
-  GetDenseMatrixOperation::GetRow<T, M, N, COL>::compute(matrix, result);
+  using Kernel = typename std::conditional<
+      MatrixTraversal::ShareStructural<DenseMatrix_Type<T, M, N>,
+                                       decltype(result), M>::value,
+      GetDenseMatrixOperation::SharedGetRow<COL>,
+      GetDenseMatrixOperation::GetRow<T, M, N, COL>>::type;
+  Kernel::compute(matrix, result);
 
   return result;
 }
@@ -695,7 +770,12 @@ inline auto get_row(const DiagMatrix_Type<T, M> &matrix)
 
   GetDiagMatrixOperation::DiagAvailableRow_Type<T, M, COL> result;
 
-  GetDiagMatrixOperation::GetRow<T, M, COL>::compute(matrix, result);
+  using Kernel = typename std::conditional<
+      MatrixTraversal::ShareStructural<DiagMatrix_Type<T, M>, decltype(result),
+                                       M>::value,
+      GetDenseMatrixOperation::SharedGetRow<COL>,
+      GetDiagMatrixOperation::GetRow<T, M, COL>>::type;
+  Kernel::compute(matrix, result);
 
   return result;
 }
@@ -835,14 +915,31 @@ inline auto get_row(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
   GetSparseMatrixOperation::SparseCol_Type<T, M, COL, SparseAvailable> result;
 
-  GetSparseMatrixOperation::GetRow<T, M, N, SparseAvailable, COL>::compute(
-      matrix, result);
+  using Kernel = typename std::conditional<
+      MatrixTraversal::ShareStructural<
+          Matrix<DefSparse, T, M, N, SparseAvailable>, decltype(result),
+          M>::value,
+      GetDenseMatrixOperation::SharedGetRow<COL>,
+      GetSparseMatrixOperation::GetRow<T, M, N, SparseAvailable, COL>>::type;
+  Kernel::compute(matrix, result);
 
   return result;
 }
 
 /* Set */
 namespace SetMatrixOperation {
+
+/** @brief Set one matrix column in descending row order. */
+template <std::size_t COL> struct SharedSetRow {
+  template <typename A, typename V> static void compute(A &a, const V &v) {
+    static_assert(COL < A::COLS && A::ROWS <= V::ROWS && V::COLS > 0,
+                  "Column copy out of range");
+    Base::Matrix::IndexRange::apply<A::ROWS>([&](std::size_t k) {
+      const auto row = A::ROWS - 1 - k;
+      MatrixTraversal::write(a, row, COL, MatrixTraversal::read(v, row, 0));
+    });
+  }
+};
 
 template <typename Matrix_Type, typename RowVector_Type, std::size_t COL,
           std::size_t COL_Index>
@@ -926,8 +1023,12 @@ using SetRow =
 template <std::size_t COL, typename Matrix_Type, typename RowVector_Type>
 inline void set_row(Matrix_Type &matrix, const RowVector_Type &row_vector) {
 
-  SetMatrixOperation::SetRow<Matrix_Type, RowVector_Type, COL>::compute(
-      matrix, row_vector);
+  using Kernel = typename std::conditional<
+      MatrixTraversal::ShareStructural<Matrix_Type, RowVector_Type,
+                                       Matrix_Type::ROWS>::value,
+      SetMatrixOperation::SharedSetRow<COL>,
+      SetMatrixOperation::SetRow<Matrix_Type, RowVector_Type, COL>>::type;
+  Kernel::compute(matrix, row_vector);
 }
 
 /* Concatenate block, any size */
@@ -1237,6 +1338,49 @@ struct GenerateTileTypes<M, N, 0, MATRIX_Type, Args...> {
   using type = ConcatenateBlock_Type<M, N, Args...>;
 };
 
+/** @brief Repeated tiles use one source shape instead of a tuple with M*N
+ * copies. */
+template <typename Mask, std::size_t Row, typename Cols> struct TileRow;
+template <typename Mask, std::size_t Row, std::size_t... C>
+struct TileRow<
+    Mask, Row,
+    Base::Matrix::TemplatesOperation::SparseDetail::IndexPack<C...>> {
+  using type = ColumnAvailable<Mask::lists[Row][C % Mask::row_size]...>;
+};
+template <typename Mask, typename Cols, typename Rows> struct TileMask;
+template <typename Mask, typename Cols, std::size_t... R>
+struct TileMask<
+    Mask, Cols,
+    Base::Matrix::TemplatesOperation::SparseDetail::IndexPack<R...>> {
+  using type = SparseAvailable<
+      typename TileRow<Mask, R % Mask::number_of_rows, Cols>::type...>;
+};
+
+template <std::size_t M, std::size_t N, typename A,
+          typename Storage = typename A::Matrix_Type>
+struct RepeatedTile {
+  using Rows =
+      typename Base::Matrix::TemplatesOperation::SparseDetail::MakeIndexPack<
+          M * A::ROWS>::type;
+  using Columns =
+      typename Base::Matrix::TemplatesOperation::SparseDetail::MakeIndexPack<
+          N * A::COLS>::type;
+  using Mask =
+      typename TileMask<typename A::SparseAvailable_Type, Columns, Rows>::type;
+  using type = SparseMatrix_Type<typename A::Value_Complex_Type, Mask>;
+};
+template <std::size_t M, std::size_t N, typename A>
+struct RepeatedTile<M, N, A, DefDense> {
+  using type = DenseMatrix_Type<typename A::Value_Complex_Type, M * A::ROWS,
+                                N * A::COLS>;
+};
+
+template <std::size_t M, std::size_t N, typename A>
+using SharedTile =
+    std::integral_constant<bool, MatrixTraversal::SupportsAccess<A>::value &&
+                                     (M >= 256 || N >= 256 ||
+                                      (N != 0 && M > 256 / N))>;
+
 } // namespace TileOperation
 
 /**
@@ -1251,8 +1395,10 @@ struct GenerateTileTypes<M, N, 0, MATRIX_Type, Args...> {
  * @tparam MATRIX_Type The type of the matrix used in the tile.
  */
 template <std::size_t M, std::size_t N, typename MATRIX_Type>
-using Tile_Type =
-    typename TileOperation::GenerateTileTypes<M, N, M * N, MATRIX_Type>::type;
+using Tile_Type = typename std::conditional<
+    TileOperation::SharedTile<M, N, MATRIX_Type>::value,
+    TileOperation::RepeatedTile<M, N, MATRIX_Type>,
+    TileOperation::GenerateTileTypes<M, N, M * N, MATRIX_Type>>::type::type;
 
 namespace TileOperation {
 
@@ -1359,6 +1505,20 @@ inline void calculate(Tile_Type<M, N, MATRIX_Type> &Concatenated,
       Concatenated, (static_cast<void>(Indices), matrix)...);
 }
 
+template <std::size_t M, std::size_t N, typename Out, typename A>
+inline void update(Out &out, const A &a, std::false_type) {
+  calculate<M, N>(out, a, make_index_sequence_for_tile<M * N>{});
+}
+
+template <std::size_t M, std::size_t N, typename Out, typename A>
+inline void update(Out &out, const A &a, std::true_type) {
+  Base::Matrix::IndexRange::apply<Out::ROWS>([&](std::size_t i) {
+    Base::Matrix::IndexRange::apply<Out::COLS>([&](std::size_t j) {
+      MatrixTraversal::write(
+          out, i, j, MatrixTraversal::read(a, i % A::ROWS, j % A::COLS));
+    });
+  });
+}
 } // namespace TileOperation
 
 /**
@@ -1381,11 +1541,8 @@ update_tile_concatenated_matrix(Tile_Type<M, N, MATRIX_Type> &Concatenated,
   static_assert(M > 0, "M must be greater than 0.");
   static_assert(N > 0, "N must be greater than 0.");
 
-  constexpr std::size_t TotalCount = M * N;
-
-  TileOperation::calculate<M, N>(
-      Concatenated, matrix,
-      TileOperation::make_index_sequence_for_tile<TotalCount>{});
+  TileOperation::update<M, N>(Concatenated, matrix,
+                              TileOperation::SharedTile<M, N, MATRIX_Type>{});
 }
 
 /**
@@ -1413,6 +1570,20 @@ inline auto concatenate_tile(const MATRIX_Type &matrix)
 }
 
 namespace ReshapeOperation {
+
+/** @brief Traverse the original column-major linear indices in reverse order.
+ */
+struct SharedReshape {
+  template <typename To, typename From>
+  static void substitute(To &out, const From &in) {
+    Base::Matrix::IndexRange::apply_matrix_reverse<From::COLS, From::ROWS>(
+        [&](std::size_t col, std::size_t row) {
+          const auto slot = row + col * From::ROWS;
+          MatrixTraversal::write(out, slot % To::ROWS, slot / To::ROWS,
+                                 MatrixTraversal::read(in, row, col));
+        });
+  }
+};
 
 // when J_idx < N
 template <typename To_Type, typename From_Type, std::size_t I,
@@ -1568,8 +1739,13 @@ struct Column<To_Type, From_Type, M, N, 0> {
  */
 template <typename To_Type, typename From_Type>
 inline void substitute(To_Type &to_matrix, const From_Type &from_matrix) {
-  Column<To_Type, From_Type, From_Type::ROWS, From_Type::COLS,
-         (From_Type::ROWS - 1)>::substitute(to_matrix, from_matrix);
+  using Kernel = typename std::conditional<
+      MatrixTraversal::ShareStructural<To_Type, From_Type, From_Type::ROWS,
+                                       From_Type::COLS>::value,
+      SharedReshape,
+      Column<To_Type, From_Type, From_Type::ROWS, From_Type::COLS,
+             From_Type::ROWS - 1>>::type;
+  Kernel::substitute(to_matrix, from_matrix);
 }
 
 } // namespace ReshapeOperation
@@ -2017,6 +2193,28 @@ template <typename Matrix_Type> struct Normalizer<Matrix_Type, std::true_type> {
   }
 };
 
+template <class T>
+inline auto squared_value(const T &value) -> decltype(value * value) {
+  return value * value;
+}
+template <class T>
+inline auto squared_value(const Complex<T> &value)
+    -> decltype(value.real * value.real + value.imag * value.imag) {
+  return value.real * value.real + value.imag * value.imag;
+}
+template <class A, class ComplexTag>
+inline typename A::Value_Type norm(const A &a, ComplexTag, std::true_type) {
+  typename A::Value_Type sum = static_cast<typename A::Value_Type>(0);
+  NumpyMathDetail::stored_positions<true>(
+      typename A::Matrix_Type{}, a, [&](NumpyMathDetail::Position p) {
+        sum += squared_value(NumpyMathDetail::read_stored(a, p));
+      });
+  return PythonMath::sqrt(sum);
+}
+template <class A, class ComplexTag>
+inline typename A::Value_Type norm(const A &a, ComplexTag, std::false_type) {
+  return Normalizer<A, ComplexTag>::norm(a);
+}
 } // namespace NormalizationOperation
 
 /**
@@ -2042,8 +2240,10 @@ inline auto norm(const Matrix_Type &matrix) ->
       typename std::conditional<IsComplexTrait::value, std::true_type,
                                 std::false_type>::type;
 
-  return NormalizationOperation::Normalizer<Matrix_Type, Is_Complex_Type_>()
-      .norm(matrix);
+  return NormalizationOperation::norm(
+      matrix, Is_Complex_Type_{},
+      MatrixTraversal::Share<Matrix_Type, Matrix_Type, Matrix_Type::ROWS,
+                             Matrix_Type::COLS>{});
 }
 
 /* Search sorted vectors */
@@ -2227,6 +2427,9 @@ template <typename Operand, std::size_t M, std::size_t N> struct Choice {
   static const Value &get(const Operand &operand) {
     return operand;
   }
+  static const Value &get(const Operand &operand, NumpyMathDetail::Position) {
+    return operand;
+  }
 };
 
 /**
@@ -2258,10 +2461,24 @@ struct Choice<Matrix<C, T, R, K, S>, M, N> {
   static Value get(const Input &operand) {
     return NumpyMathDetail::value_at<Row, Col>(operand);
   }
+  static Value get(const Input &operand, NumpyMathDetail::Position p) {
+    return MatrixTraversal::read(operand, p.row, p.col);
+  }
 };
 
 /** @brief Writes one selected value when visiting a dense result coordinate. */
 struct Select {
+  template <class Out, class Condition, class X, class Y>
+  static void apply(NumpyMathDetail::Position p, Out &out,
+                    const Condition &condition, const X &x, const Y &y) {
+    using TrueChoice = Choice<X, Out::ROWS, Out::COLS>;
+    using FalseChoice = Choice<Y, Out::ROWS, Out::COLS>;
+    const bool selected = NumpyMathDetail::nonzero_value(
+        MatrixTraversal::read(condition, p.row, p.col));
+    NumpyMathDetail::write_stored(
+        out, p, selected ? TrueChoice::get(x, p) : FalseChoice::get(y, p));
+  }
+
   /**
    * @brief Resolves the condition and reads only the chosen operand.
    * @tparam Row Output row.
@@ -2314,8 +2531,10 @@ where(const Condition &condition, const X &x, const Y &y) -> DenseMatrix_Type<
   static_assert(std::is_same<T, typename YChoice::Value>::value,
                 "where requires matching element types for x and y.");
   DenseMatrix_Type<T, Condition::ROWS, Condition::COLS> result;
-  NumpyMathDetail::visit_stored<WhereOperation::Select>(result, condition, x,
-                                                        y);
+  using Shared = MatrixTraversal::Share<Condition, decltype(result),
+                                        Condition::ROWS, Condition::COLS>;
+  NumpyMathDetail::visit_stored_impl<WhereOperation::Select>(Shared{}, result,
+                                                             condition, x, y);
   return result;
 }
 
@@ -2406,6 +2625,14 @@ using Result =
 
 /** @brief Tests stored elements and records their nonzero coordinates. */
 struct Collect {
+  template <class A>
+  static void apply(NumpyMathDetail::Position p, const A &input,
+                    Result<A> &result) {
+    if (NumpyMathDetail::nonzero_value(
+            NumpyMathDetail::read_stored(input, p))) {
+      append(result, p.row, p.col);
+    }
+  }
   /**
    * @brief Appends one stored coordinate when its actual value is nonzero.
    * @tparam Row Logical row.

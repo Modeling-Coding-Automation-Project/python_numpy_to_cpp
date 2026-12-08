@@ -17,8 +17,6 @@
 #include "base_matrix_reciprocal.hpp"
 #include "base_matrix_vector.hpp"
 
-#include <cstddef>
-
 namespace Base {
 namespace Matrix {
 namespace Numerical {
@@ -293,6 +291,29 @@ template <typename T, std::size_t N> struct SquaredSumLoop<T, N, N> {
   }
 };
 
+/** @brief Scans the active prefix in storage order using bounded packs. */
+template <typename T, std::size_t N> struct SharedNorm {
+  using Real = typename Scalar<T>::Real;
+  static void compute(const Vector<T, N> &value, std::size_t active,
+                      Real &result) {
+    IndexRange::apply<N>([&](std::size_t i) {
+      if (i < active) {
+        const Real candidate = Scalar<T>::component_max(value[i]);
+        if (candidate > result)
+          result = candidate;
+      }
+    });
+  }
+  static void compute(const Vector<T, N> &value, std::size_t active,
+                      const Detail::RepeatedDivision<Real> &divide_by_scale,
+                      Real &sum) {
+    IndexRange::apply<N>([&](std::size_t i) {
+      if (i < active)
+        sum += Scalar<T>::squared_abs(divide_by_scale.apply(value[i]));
+    });
+  }
+};
+
 template <typename T, std::size_t N>
 inline typename Scalar<T>::Real component_scale(const Vector<T, N> &value,
                                                 std::size_t active_size) {
@@ -312,7 +333,9 @@ inline typename Scalar<T>::Real component_scale(const Vector<T, N> &value,
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-  ScaleLoop<T, N, 0>::compute(value, active_size, scale);
+  IndexRange::SelectTraversal<T, N, 1, 1, SharedNorm<T, N>,
+                              ScaleLoop<T, N, 0>>::compute(value, active_size,
+                                                           scale);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
@@ -336,7 +359,11 @@ inline typename Scalar<T>::Real scaled_squared_sum(
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-  SquaredSumLoop<T, N, 0>::compute(value, active_size, divide_by_scale, sum);
+  IndexRange::SelectTraversal<T, N, 1, 1, SharedNorm<T, N>,
+                              SquaredSumLoop<T, N, 0>>::compute(value,
+                                                                active_size,
+                                                                divide_by_scale,
+                                                                sum);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 

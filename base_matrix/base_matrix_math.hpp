@@ -3,12 +3,90 @@
 
 #include "base_matrix_compiled_sparse.hpp"
 #include "base_matrix_diagonal.hpp"
+#include "base_matrix_index_range.hpp"
 #include "base_matrix_matrix.hpp"
 
 #include "python_math.hpp"
 
 namespace Base {
 namespace Matrix {
+
+namespace MathTransform {
+
+/** @brief Choose either the original container overload or a fixed-size scalar
+ * traversal. */
+template <typename Storage> struct Shape : std::false_type {
+  using Scalar = Storage;
+};
+template <typename T, std::size_t N>
+struct Shape<std::array<T, N>>
+    : std::integral_constant<
+          bool, N == 0 || IndexRange::UseSharedTraversal<N>::value> {
+  using Scalar = T;
+};
+template <typename T, std::size_t M, std::size_t N>
+struct Shape<std::array<std::array<T, M>, N>>
+    : std::integral_constant<bool,
+                             M == 0 || N == 0 ||
+                                 IndexRange::UseSharedTraversal<M, N>::value> {
+  using Scalar = T;
+};
+
+/** @brief Store one result from a PythonMath scalar or container overload. */
+template <typename Output, typename Operation, typename... Inputs>
+inline void transform(Output &out, const Operation &op, std::false_type,
+                      const Inputs &...inputs) {
+  out = op(inputs...);
+}
+
+/** @brief Visit fixed array entries from last to first, matching PythonMath. */
+template <typename T, std::size_t N, typename Operation, typename... Inputs>
+inline void transform(std::array<T, N> &out, const Operation &op,
+                      std::true_type, const Inputs &...inputs) {
+  IndexRange::apply<N>([&](std::size_t offset) {
+    const std::size_t index = N - 1 - offset;
+    transform(out[index], op, std::false_type{}, inputs[index]...);
+  });
+}
+
+/** @brief Process columns and their stored rows with the same scalar operation.
+ */
+template <typename T, std::size_t M, std::size_t N, typename Operation,
+          typename... Inputs>
+inline void transform(std::array<std::array<T, M>, N> &out, const Operation &op,
+                      std::true_type, const Inputs &...inputs) {
+  IndexRange::apply<N>([&](std::size_t offset) {
+    const std::size_t column = N - 1 - offset;
+    transform(out[column], op, std::true_type{}, inputs[column]...);
+  });
+}
+
+/** @brief Dispatch PythonMath with the scalar or container signature at compile
+ * time. */
+template <typename Storage> struct Apply {
+  using Shared = typename Shape<Storage>::type;
+  using Value =
+      typename std::conditional<Shared::value, typename Shape<Storage>::Scalar,
+                                Storage>::type;
+  template <Value (*Op)(const Value &)>
+  static void unary(Storage &out, const Storage &in) {
+    transform(
+        out, [](const Value &x) { return Op(x); }, Shared{}, in);
+  }
+  template <Value (*Op)(const Value &, const Value &)>
+  static void binary(Storage &out, const Storage &a, const Storage &b) {
+    transform(
+        out, [](const Value &x, const Value &y) { return Op(x, y); }, Shared{},
+        a, b);
+  }
+  template <typename T, Value (*Op)(const Value &, const T &)>
+  static void scalar(Storage &out, const Storage &in, const T &y) {
+    transform(
+        out, [&](const Value &x) { return Op(x, y); }, Shared{}, in);
+  }
+};
+
+} // namespace MathTransform
 
 /* Constants */
 
@@ -60,7 +138,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> abs(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::abs(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::abs>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -84,7 +163,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> abs(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::abs(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::abs>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -116,7 +196,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 abs(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::abs(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::abs>(result.values, matrix.values);
 
   return result;
 }
@@ -221,8 +302,10 @@ struct FmodCoreColMajor<T, M, N, 0> {
  * @param y The divisor to use for the modulus operation.
  */
 template <typename T, std::size_t M, std::size_t N>
-inline void compute(std::array<std::array<T, M>, N> &result,
-                    const std::array<std::array<T, M>, N> &matrix, const T &y) {
+inline typename std::enable_if<
+    !(MathTransform::Shape<std::array<std::array<T, M>, N>>::value)>::type
+compute(std::array<std::array<T, M>, N> &result,
+        const std::array<std::array<T, M>, N> &matrix, const T &y) {
   FmodCoreColMajor<T, M, N, N - 1>::compute(result, matrix, y);
 }
 
@@ -242,9 +325,34 @@ inline void compute(std::array<std::array<T, M>, N> &result,
  * @param y The divisor to use for the modulus operation.
  */
 template <typename T, std::size_t M, std::size_t N>
-inline void compute(std::vector<std::vector<T>> &result,
-                    const std::vector<std::vector<T>> &matrix, const T &y) {
+inline typename std::enable_if<!(IndexRange::UseSharedTraversal<N>::value ||
+                                 N == 0)>::type
+compute(std::vector<std::vector<T>> &result,
+        const std::vector<std::vector<T>> &matrix, const T &y) {
   FmodCoreColMajor<T, M, N, N - 1>::compute(result, matrix, y);
+}
+
+/** @brief Process long columns without a per-index recursive specialization. */
+template <typename T, std::size_t M, std::size_t N>
+inline typename std::enable_if<
+    MathTransform::Shape<std::array<std::array<T, M>, N>>::value>::type
+compute(std::array<std::array<T, M>, N> &result,
+        const std::array<std::array<T, M>, N> &matrix, const T &y) {
+  MathTransform::transform(
+      result, [&](const T &value) { return PythonMath::fmod(value, y); },
+      std::true_type{}, matrix);
+}
+
+/** @brief Process long columns without a per-index recursive specialization. */
+template <typename T, std::size_t M, std::size_t N>
+inline typename std::enable_if<IndexRange::UseSharedTraversal<N>::value ||
+                               N == 0>::type
+compute(std::vector<std::vector<T>> &result,
+        const std::vector<std::vector<T>> &matrix, const T &y) {
+  IndexRange::apply<N>([&](std::size_t offset) {
+    const std::size_t column = N - 1 - offset;
+    result[column] = PythonMath::fmod(matrix[column], y);
+  });
 }
 
 } // namespace BaseMatrixFmodAction
@@ -295,7 +403,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> fmod(const DiagMatrix<T, M> &matrix, const T &y) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::fmod(matrix.data, y);
+  MathTransform::Apply<decltype(result.data)>::template scalar<
+      T, PythonMath::fmod>(result.data, matrix.data, y);
 
   return result;
 }
@@ -330,7 +439,8 @@ fmod(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix,
      const T &y) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::fmod(matrix.values, y);
+  MathTransform::Apply<decltype(result.values)>::template scalar<
+      T, PythonMath::fmod>(result.values, matrix.values, y);
 
   return result;
 }
@@ -373,7 +483,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> sqrt(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::sqrt(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::sqrt>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -396,7 +507,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> sqrt(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::sqrt(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::sqrt>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -428,7 +540,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 sqrt(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::sqrt(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::sqrt>(result.values, matrix.values);
 
   return result;
 }
@@ -471,7 +584,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> exp(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::exp(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::exp>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -494,7 +608,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> exp(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::exp(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::exp>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -526,7 +641,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 exp(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::exp(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::exp>(result.values, matrix.values);
 
   return result;
 }
@@ -569,7 +685,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> exp2(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::exp2(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::exp2>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -592,7 +709,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> exp2(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::exp2(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::exp2>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -625,7 +743,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 exp2(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::exp2(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::exp2>(result.values, matrix.values);
 
   return result;
 }
@@ -668,7 +787,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> log(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::log(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::log>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -691,7 +811,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> log(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::log(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::log>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -724,7 +845,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 log(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::log(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::log>(result.values, matrix.values);
 
   return result;
 }
@@ -767,7 +889,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> log2(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::log2(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::log2>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -790,7 +913,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> log2(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::log2(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::log2>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -823,7 +947,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 log2(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::log2(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::log2>(result.values, matrix.values);
 
   return result;
 }
@@ -866,7 +991,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> log10(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::log10(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<
+      PythonMath::log10>(result.data, matrix.data);
 
   return result;
 }
@@ -889,7 +1015,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> log10(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::log10(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<
+      PythonMath::log10>(result.data, matrix.data);
 
   return result;
 }
@@ -922,7 +1049,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 log10(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::log10(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::log10>(result.values, matrix.values);
 
   return result;
 }
@@ -1027,8 +1155,10 @@ struct PowCoreColMajor<T, M, N, 0> {
  * @param y The exponent to use for the power operation.
  */
 template <typename T, std::size_t M, std::size_t N>
-inline void compute(std::array<std::array<T, M>, N> &result,
-                    const std::array<std::array<T, M>, N> &matrix, const T &y) {
+inline typename std::enable_if<
+    !(MathTransform::Shape<std::array<std::array<T, M>, N>>::value)>::type
+compute(std::array<std::array<T, M>, N> &result,
+        const std::array<std::array<T, M>, N> &matrix, const T &y) {
   PowCoreColMajor<T, M, N, N - 1>::compute(result, matrix, y);
 }
 
@@ -1048,9 +1178,34 @@ inline void compute(std::array<std::array<T, M>, N> &result,
  * @param y The exponent to use for the power operation.
  */
 template <typename T, std::size_t M, std::size_t N>
-inline void compute(std::vector<std::vector<T>> &result,
-                    const std::vector<std::vector<T>> &matrix, const T &y) {
+inline typename std::enable_if<!(IndexRange::UseSharedTraversal<N>::value ||
+                                 N == 0)>::type
+compute(std::vector<std::vector<T>> &result,
+        const std::vector<std::vector<T>> &matrix, const T &y) {
   PowCoreColMajor<T, M, N, N - 1>::compute(result, matrix, y);
+}
+
+/** @brief Process long columns without a per-index recursive specialization. */
+template <typename T, std::size_t M, std::size_t N>
+inline typename std::enable_if<
+    MathTransform::Shape<std::array<std::array<T, M>, N>>::value>::type
+compute(std::array<std::array<T, M>, N> &result,
+        const std::array<std::array<T, M>, N> &matrix, const T &y) {
+  MathTransform::transform(
+      result, [&](const T &value) { return PythonMath::pow(value, y); },
+      std::true_type{}, matrix);
+}
+
+/** @brief Process long columns without a per-index recursive specialization. */
+template <typename T, std::size_t M, std::size_t N>
+inline typename std::enable_if<IndexRange::UseSharedTraversal<N>::value ||
+                               N == 0>::type
+compute(std::vector<std::vector<T>> &result,
+        const std::vector<std::vector<T>> &matrix, const T &y) {
+  IndexRange::apply<N>([&](std::size_t offset) {
+    const std::size_t column = N - 1 - offset;
+    result[column] = PythonMath::pow(matrix[column], y);
+  });
 }
 
 } // namespace BaseMatrixPowAction
@@ -1100,7 +1255,9 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> pow(const DiagMatrix<T, M> &matrix, const T &y) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::pow(matrix.data, y);
+  MathTransform::Apply<decltype(result.data)>::template scalar<T,
+                                                               PythonMath::pow>(
+      result.data, matrix.data, y);
 
   return result;
 }
@@ -1134,7 +1291,8 @@ pow(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix,
     const T &y) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::pow(matrix.values, y);
+  MathTransform::Apply<decltype(result.values)>::template scalar<
+      T, PythonMath::pow>(result.values, matrix.values, y);
 
   return result;
 }
@@ -1176,7 +1334,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> sin(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::sin(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::sin>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -1199,7 +1358,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> sin(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::sin(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::sin>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -1231,7 +1391,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 sin(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::sin(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::sin>(result.values, matrix.values);
 
   return result;
 }
@@ -1273,7 +1434,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> cos(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::cos(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::cos>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -1296,7 +1458,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> cos(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::cos(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::cos>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -1328,7 +1491,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 cos(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::cos(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::cos>(result.values, matrix.values);
 
   return result;
 }
@@ -1370,7 +1534,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> tan(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::tan(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::tan>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -1393,7 +1558,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> tan(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::tan(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::tan>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -1425,7 +1591,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 tan(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::tan(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::tan>(result.values, matrix.values);
 
   return result;
 }
@@ -1467,7 +1634,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> asin(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::asin(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::asin>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -1490,7 +1658,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> asin(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::asin(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::asin>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -1522,7 +1691,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 asin(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::asin(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::asin>(result.values, matrix.values);
 
   return result;
 }
@@ -1564,7 +1734,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> acos(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::acos(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::acos>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -1587,7 +1758,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> acos(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::acos(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::acos>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -1619,7 +1791,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 acos(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::acos(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::acos>(result.values, matrix.values);
 
   return result;
 }
@@ -1662,7 +1835,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> atan(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::atan(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::atan>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -1685,7 +1859,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> atan(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::atan(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::atan>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -1717,7 +1892,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 atan(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::atan(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::atan>(result.values, matrix.values);
 
   return result;
 }
@@ -1763,7 +1939,8 @@ inline Matrix<T, M, N> atan2(const Matrix<T, M, N> &y,
                              const Matrix<T, M, N> &x) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::atan2(y.data, x.data);
+  MathTransform::Apply<decltype(result.data)>::template binary<
+      PythonMath::atan2>(result.data, y.data, x.data);
 
   return result;
 }
@@ -1788,7 +1965,8 @@ inline DiagMatrix<T, M> atan2(const DiagMatrix<T, M> &y,
                               const DiagMatrix<T, M> &x) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::atan2(y.data, x.data);
+  MathTransform::Apply<decltype(result.data)>::template binary<
+      PythonMath::atan2>(result.data, y.data, x.data);
 
   return result;
 }
@@ -1820,7 +1998,8 @@ atan2(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &y,
       const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &x) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::atan2(y.values, x.values);
+  MathTransform::Apply<decltype(result.values)>::template binary<
+      PythonMath::atan2>(result.values, y.values, x.values);
 
   return result;
 }
@@ -1863,7 +2042,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> sinh(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::sinh(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::sinh>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -1886,7 +2066,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> sinh(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::sinh(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::sinh>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -1918,7 +2099,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 sinh(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::sinh(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::sinh>(result.values, matrix.values);
 
   return result;
 }
@@ -1961,7 +2143,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> cosh(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::cosh(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::cosh>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -1984,7 +2167,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> cosh(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::cosh(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::cosh>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -2016,7 +2200,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 cosh(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::cosh(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::cosh>(result.values, matrix.values);
 
   return result;
 }
@@ -2059,7 +2244,8 @@ template <typename T, std::size_t M, std::size_t N>
 inline Matrix<T, M, N> tanh(const Matrix<T, M, N> &matrix) {
   Matrix<T, M, N> result;
 
-  result.data = PythonMath::tanh(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::tanh>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -2082,7 +2268,8 @@ template <typename T, std::size_t M>
 inline DiagMatrix<T, M> tanh(const DiagMatrix<T, M> &matrix) {
   DiagMatrix<T, M> result;
 
-  result.data = PythonMath::tanh(matrix.data);
+  MathTransform::Apply<decltype(result.data)>::template unary<PythonMath::tanh>(
+      result.data, matrix.data);
 
   return result;
 }
@@ -2115,7 +2302,8 @@ inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
 tanh(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &matrix) {
   CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> result;
 
-  result.values = PythonMath::tanh(matrix.values);
+  MathTransform::Apply<decltype(result.values)>::template unary<
+      PythonMath::tanh>(result.values, matrix.values);
 
   return result;
 }

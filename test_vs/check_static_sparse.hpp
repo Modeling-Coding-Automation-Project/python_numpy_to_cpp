@@ -255,6 +255,22 @@ template <> struct CheckSparseAvailableEmpty<StaticSparseTests::CustomEmpty> {
   static constexpr bool value = false;
 };
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
+namespace SparseMetadata {
+// A distinct result type makes the selected product implementation observable.
+struct CustomProductResult : SparseAvailable<ColumnAvailable<true, true, true>> {};
+template <>
+struct Product<StaticSparseTests::CustomSingleRow, StaticSparseTests::CustomPattern,
+               IndexSequence<0>> {
+  using type = CustomProductResult;
+};
+static_assert(std::is_same<SparseAvailableMatrixMultiply<StaticSparseTests::CustomSingleRow,
+                                                         StaticSparseTests::CustomPattern>,
+                           CustomProductResult>::value,
+              "Conventional multiplication must use the original Product struct.");
+} // namespace SparseMetadata
+#endif
+
 } // namespace TemplatesOperation
 } // namespace Matrix
 } // namespace Base
@@ -1022,6 +1038,54 @@ template <typename T> void check_elementwise_and_mixed() {
   tester.throw_error_if_test_failed();
 }
 
+#ifndef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
+/** @brief Append empty rows to a three-row CSR pattern without adding values.
+ */
+template <class Rows> struct PaddedPointers;
+template <std::size_t... Rows>
+struct PaddedPointers<TemplatesOperation::SparseDetail::IndexPack<Rows...>> {
+  using type = CSRPointers<(Rows == 0   ? 0
+                            : Rows == 1 ? 3
+                            : Rows == 2 ? 5
+                                        : 7)...>;
+};
+
+/** @brief Compare aliased large sparse products with the same active three-row
+ * reference. */
+inline void check_shared_sparse_product() {
+  Tester::MCAPTester<double> tester;
+  constexpr std::size_t n = 256;
+  static_assert(SparseRows::UseShared<n, n, n>::value &&
+                    !SparseRows::UseShared<140, 140, 140>::value,
+                "Large sparse products use shared traversal; MPC products keep "
+                "fixed-offset kernels.");
+  using I = CSRIndices<2, 0, 0, 0, 1, 2, 0>;
+  using P = typename PaddedPointers<typename TemplatesOperation::SparseDetail::
+                                        MakeIndexPack<n + 1>::type>::type;
+  using Large = CompiledSparseMatrix<double, n, n, I, P>;
+  using SmallP = CSRPointers<0, 3, 5, 7>;
+  using Small = CompiledSparseMatrix<double, 3, 3, I, SmallP>;
+  using Reference =
+      SparseMatrixMultiplySparseTranspose::Row<double, 3, 3, 3, I, SmallP, I,
+                                               SmallP, Small, 2>;
+  const std::initializer_list<double> a = {0.25,  0.5,  -0.75, 1.5,
+                                           0.125, -1.0, 0.375};
+  const std::initializer_list<double> b = {-0.25, 0.75,  0.125, -0.5,
+                                           1.25,  -0.75, 0.5};
+  Large left(a), right(b);
+  Small ref_left(a), ref_right(b);
+  SparseMatrixMultiplySparseTranspose::compute(left, right, left);
+  Reference::compute(ref_left, ref_right, ref_left);
+  expect_equal(tester, left.values, ref_left.values,
+               "Shared right-transpose product aliases left input");
+  SparseMatrixMultiplySparseTranspose::compute(left, right, right);
+  Reference::compute(ref_left, ref_right, ref_right);
+  expect_equal(tester, right.values, ref_right.values,
+               "Shared right-transpose product aliases right input");
+  tester.throw_error_if_test_failed();
+}
+#endif
+
 template <typename T> void check_sparse_products() {
   Tester::MCAPTester<double> tester;
   using AI = CSRIndices<3, 1, 3, 0>;
@@ -1373,6 +1437,9 @@ inline void run_all() {
   ExtendedKernelTests::check_elementwise_and_mixed<Complex<float>>();
   ExtendedKernelTests::check_elementwise_and_mixed<
       ExtendedKernelTests::Number>();
+#ifndef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
+  ExtendedKernelTests::check_shared_sparse_product();
+#endif
   ExtendedKernelTests::check_sparse_products<double>();
   ExtendedKernelTests::check_sparse_products<float>();
   ExtendedKernelTests::check_sparse_products<Complex<double>>();

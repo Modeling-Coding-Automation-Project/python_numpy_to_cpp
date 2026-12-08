@@ -52,14 +52,10 @@ public:
   using SparseAvailable_Type = typename A_Type::SparseAvailable_Type;
 
   using UpperTriangular_SparseAvailable_Type =
-      CreateSparseAvailableFromIndicesAndPointers<
-          A_Type::ROWS, UpperTriangularCSRIndices<A_Type::ROWS, A_Type::ROWS>,
-          UpperTriangularCSRPointers<A_Type::ROWS, A_Type::ROWS>>;
+      Base::Matrix::UpperTriangularAvailable<A_Type::ROWS, A_Type::ROWS>;
 
   using LowerTriangular_SparseAvailable_Type =
-      CreateSparseAvailableFromIndicesAndPointers<
-          A_Type::ROWS, LowerTriangularCSRIndices<A_Type::ROWS, A_Type::ROWS>,
-          LowerTriangularCSRPointers<A_Type::ROWS, A_Type::ROWS>>;
+      Base::Matrix::LowerTriangularAvailable<A_Type::ROWS, A_Type::ROWS>;
 
 protected:
   /* Type */

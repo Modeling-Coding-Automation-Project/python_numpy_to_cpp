@@ -17,14 +17,128 @@
 #include "python_numpy_complex.hpp"
 #include "python_numpy_templates.hpp"
 
-#include <initializer_list>
 #include <tuple>
 #include <type_traits>
 
 namespace PythonNumpy {
 
+template <typename C, typename T, std::size_t M, std::size_t N, typename S>
+class Matrix;
+class DefDense;
+class DefDiag;
+class DefSparse;
+template <class Tuple, std::size_t R, std::size_t C> class AugmentedMatrix;
+
+namespace MatrixTraversal {
+// Qualified calls in the substitution kernels also accept a tuple of blocks.
+template <class Tuple, std::size_t R, std::size_t C>
+inline typename AugmentedMatrix<Tuple, R, C>::Value_Type
+read(const AugmentedMatrix<Tuple, R, C> &a, std::size_t row, std::size_t col);
+template <class Tuple, std::size_t R, std::size_t C, class V>
+inline void write(AugmentedMatrix<Tuple, R, C> &a, std::size_t row,
+                  std::size_t col, const V &value);
+/** @brief Enable indexed traversal for library matrix storage types. */
+template <typename A> struct SupportsAccess : std::false_type {};
+template <typename C, typename T, std::size_t M, std::size_t N, typename S>
+struct SupportsAccess<Matrix<C, T, M, N, S>>
+    : std::integral_constant<bool,
+                             Base::Matrix::IndexRange::UsePack<T>::value &&
+                                 (std::is_same<C, DefDense>::value ||
+                                  std::is_same<C, DefDiag>::value ||
+                                  std::is_same<C, DefSparse>::value)> {};
+
+template <typename A, typename B, std::size_t M, std::size_t N = 1>
+using Share = std::integral_constant<
+    bool, SupportsAccess<A>::value && SupportsAccess<B>::value &&
+              Base::Matrix::IndexRange::UseSharedTraversal<M, N>::value>;
+
+/** @brief Keep ordinary block and concatenation shapes on their
+ * fixed-coordinate paths. */
+template <typename A, typename B, std::size_t M, std::size_t N = 1>
+using ShareStructural =
+    std::integral_constant<bool, SupportsAccess<A>::value &&
+                                     SupportsAccess<B>::value &&
+                                     (M >= 256 || N >= 256)>;
+
+/** @brief Read a coordinate by value, matching the compile-time get accessor.
+ */
+template <typename T, std::size_t M, std::size_t N>
+inline T read(const Matrix<DefDense, T, M, N, void> &a, std::size_t i,
+              std::size_t j) {
+  return a.matrix.data[j][i];
+}
+template <typename T, std::size_t M>
+inline T read(const Matrix<DefDiag, T, M, 1, void> &a, std::size_t i,
+              std::size_t j) {
+  return i == j ? a.matrix.data[i] : static_cast<T>(0);
+}
+
+/** @brief Locate a column in the sorted, unique CSR row of a Python sparse
+ * matrix. */
+template <typename I>
+inline std::size_t lower_bound_slot(std::size_t first, std::size_t last,
+                                    std::size_t col) {
+  if (first == last) {
+    return first;
+  }
+  const auto mid = first + (last - first) / 2;
+  return I::list[mid] < col ? lower_bound_slot<I>(mid + 1, last, col)
+                            : lower_bound_slot<I>(first, mid, col);
+}
+template <typename T, std::size_t M, std::size_t N, typename I, typename P>
+inline std::size_t
+stored_slot(const Base::Matrix::CompiledSparseMatrix<T, M, N, I, P> &,
+            std::size_t i, std::size_t j) {
+  const auto end = P::list[i + 1];
+  const auto slot = lower_bound_slot<I>(P::list[i], end, j);
+  return slot < end && I::list[slot] == j ? slot : static_cast<std::size_t>(-1);
+}
+template <typename T, std::size_t M, std::size_t N, typename S>
+inline T read(const Matrix<DefSparse, T, M, N, S> &a, std::size_t i,
+              std::size_t j) {
+  const auto slot = stored_slot(a.matrix, i, j);
+  return slot == static_cast<std::size_t>(-1)
+             ? static_cast<T>(0)
+             : static_cast<T>(a.matrix.values[slot]);
+}
+
+/** @brief Assign to a stored coordinate, leaving structural zeros intact. */
+template <typename T, std::size_t M, std::size_t N, typename V>
+inline void write(Matrix<DefDense, T, M, N, void> &a, std::size_t i,
+                  std::size_t j, const V &v) {
+  a.matrix.data[j][i] = static_cast<T>(v);
+}
+template <typename T, std::size_t M, typename V>
+inline void write(Matrix<DefDiag, T, M, 1, void> &a, std::size_t i,
+                  std::size_t j, const V &v) {
+  if (i == j) {
+    a.matrix.data[i] = static_cast<T>(v);
+  }
+}
+template <typename T, std::size_t M, std::size_t N, typename S, typename V>
+inline void write(Matrix<DefSparse, T, M, N, S> &a, std::size_t i,
+                  std::size_t j, const V &v) {
+  const auto slot = stored_slot(a.matrix, i, j);
+  if (slot != static_cast<std::size_t>(-1)) {
+    a.matrix.values[slot] = static_cast<T>(v);
+  }
+}
+} // namespace MatrixTraversal
+
 /* Part matrix substitute */
 namespace PartMatrixOperation {
+
+/** @brief Copy a rectangular block in descending row and column order. */
+template <std::size_t R, std::size_t C> struct SubstituteShared {
+  template <typename All, typename Part>
+  static void compute(All &out, const Part &in) {
+    Base::Matrix::IndexRange::apply_matrix_reverse<Part::ROWS, Part::COLS>(
+        [&](std::size_t row, std::size_t col) {
+          MatrixTraversal::write(out, R + row, C + col,
+                                 MatrixTraversal::read(in, row, col));
+        });
+  }
+};
 
 // when J_idx < N
 template <std::size_t Row_Offset, std::size_t Col_Offset, typename All_Type,
@@ -173,8 +287,14 @@ inline void substitute_each(All_Type &All, const Part_Type &Part) {
       All_Type::COLS >= (Part_Type::COLS + Col_Offset),
       "All matrix must have enough cols to substitute the part matrix.");
 
-  SubstituteRow<Row_Offset, Col_Offset, All_Type, Part_Type, Part_Type::ROWS,
-                Part_Type::COLS, (Part_Type::ROWS - 1)>::compute(All, Part);
+  using Kernel = typename std::conditional<
+      MatrixTraversal::ShareStructural<All_Type, Part_Type, Part_Type::ROWS,
+                                       Part_Type::COLS>::value,
+      SubstituteShared<Row_Offset, Col_Offset>,
+      SubstituteRow<Row_Offset, Col_Offset, All_Type, Part_Type,
+                    Part_Type::ROWS, Part_Type::COLS,
+                    Part_Type::ROWS - 1>>::type;
+  Kernel::compute(All, Part);
 }
 
 template <std::size_t M, std::size_t N, typename All_Type,
