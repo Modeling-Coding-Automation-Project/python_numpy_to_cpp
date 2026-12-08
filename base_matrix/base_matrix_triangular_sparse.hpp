@@ -30,11 +30,77 @@
 #include "base_matrix_vector.hpp"
 
 #include <array>
-#include <cstddef>
 #include <vector>
 
 namespace Base {
 namespace Matrix {
+
+namespace TriangularSparseOperation {
+/**
+ * @brief Copies a dense matrix into a triangular factor using the original
+ * coordinate substitution.
+ *
+ * The destination sparsity pattern selects the elements that are copied.
+ *
+ * @tparam Upper True for the upper triangle, false for the lower triangle.
+ * @tparam T Scalar type of the matrix or vector elements.
+ * @tparam M Number of rows.
+ * @tparam N Number of columns.
+ * @tparam Indices CSR column-index type.
+ * @tparam Pointers CSR row-pointer type.
+ * @param out Triangular sparse matrix receiving the stored entries.
+ * @param in Dense input matrix with the same shape.
+ */
+template <bool Upper, typename T, std::size_t M, std::size_t N,
+          typename Indices, typename Pointers>
+inline void copy(CompiledSparseMatrix<T, M, N, Indices, Pointers> &out,
+                 const Matrix<T, M, N> &in, std::false_type) {
+  substitute_dense_to_sparse(out, in);
+}
+
+/**
+ * @brief Copies each stored triangular row directly from a dense matrix.
+ *
+ * Upper rows start at the diagonal, and lower rows start at column zero. The
+ * row pointers determine how many consecutive elements to copy.
+ *
+ * @tparam Upper True for the upper triangle, false for the lower triangle.
+ * @tparam T Scalar type of the matrix or vector elements.
+ * @tparam M Number of rows.
+ * @tparam N Number of columns.
+ * @tparam Indices CSR column-index type.
+ * @tparam Pointers CSR row-pointer type.
+ * @param out Triangular sparse matrix receiving the stored entries.
+ * @param in Dense input matrix with the same shape.
+ */
+template <bool Upper, typename T, std::size_t M, std::size_t N,
+          typename Indices, typename Pointers>
+inline void copy(CompiledSparseMatrix<T, M, N, Indices, Pointers> &out,
+                 const Matrix<T, M, N> &in, std::true_type) {
+  IndexRange::apply<M>([&](std::size_t offset) {
+    const std::size_t row = M - 1 - offset;
+    const std::size_t first = Pointers::list[row];
+    const std::size_t width = Pointers::list[row + 1] - first;
+    const std::size_t first_column = Upper ? row : 0;
+    IndexRange::apply_span<N>(0, width, [&](std::size_t j) {
+      out.values[first + j] = in(row, first_column + j);
+    });
+  });
+}
+
+/**
+ * @brief Selects shared triangular copies for large arithmetic matrices.
+ *
+ * @tparam T Scalar type of the matrix or vector elements.
+ * @tparam M Number of rows.
+ * @tparam N Number of columns.
+ */
+template <typename T, std::size_t M, std::size_t N>
+using UseSharedCopy =
+    std::integral_constant<bool,
+                           std::is_arithmetic<T>::value &&
+                               IndexRange::UseSharedTraversal<M, N>::value>;
+} // namespace TriangularSparseOperation
 
 template <typename T, std::size_t M, std::size_t N>
 inline auto create_UpperTriangularSparseMatrix(void)
@@ -75,7 +141,8 @@ inline auto create_UpperTriangularSparseMatrix(const Matrix<T, M, N> &A)
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-  substitute_dense_to_sparse(Y, A);
+  TriangularSparseOperation::copy<true>(
+      Y, A, TriangularSparseOperation::UseSharedCopy<T, M, N>{});
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
@@ -103,7 +170,8 @@ inline void set_values_UpperTriangularSparseMatrix(
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-  substitute_dense_to_sparse(A, B);
+  TriangularSparseOperation::copy<true>(
+      A, B, TriangularSparseOperation::UseSharedCopy<T, M, N>{});
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 }
@@ -149,7 +217,8 @@ inline auto create_LowerTriangularSparseMatrix(const Matrix<T, M, N> &A)
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-  substitute_dense_to_sparse(Y, A);
+  TriangularSparseOperation::copy<false>(
+      Y, A, TriangularSparseOperation::UseSharedCopy<T, M, N>{});
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
@@ -177,7 +246,8 @@ inline void set_values_LowerTriangularSparseMatrix(
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-  substitute_dense_to_sparse(A, B);
+  TriangularSparseOperation::copy<false>(
+      A, B, TriangularSparseOperation::UseSharedCopy<T, M, N>{});
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 }

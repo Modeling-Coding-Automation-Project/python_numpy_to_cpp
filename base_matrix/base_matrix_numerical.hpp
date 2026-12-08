@@ -17,8 +17,6 @@
 #include "base_matrix_reciprocal.hpp"
 #include "base_matrix_vector.hpp"
 
-#include <cstddef>
-
 namespace Base {
 namespace Matrix {
 namespace Numerical {
@@ -293,6 +291,53 @@ template <typename T, std::size_t N> struct SquaredSumLoop<T, N, N> {
   }
 };
 
+/**
+ * @brief Computes the scale and the scaled sum of squares for a vector norm.
+ *
+ * Only the leading active entries participate in each pass.
+ *
+ * @tparam T Real or complex element type.
+ * @tparam N Vector capacity.
+ */
+template <typename T, std::size_t N> struct SharedNorm {
+  using Real = typename Scalar<T>::Real;
+  /**
+   * @brief Updates the largest absolute component in the active prefix.
+   *
+   * @param value Input vector.
+   * @param active Number of leading entries to inspect.
+   * @param result Running maximum of absolute real and, for a complex vector,
+   * imaginary components.
+   */
+  static void compute(const Vector<T, N> &value, std::size_t active,
+                      Real &result) {
+    IndexRange::apply<N>([&](std::size_t i) {
+      if (i < active) {
+        const Real candidate = Scalar<T>::component_max(value[i]);
+        if (candidate > result)
+          result = candidate;
+      }
+    });
+  }
+  /**
+   * @brief Accumulates squared magnitudes after dividing each active entry by
+   * the scale.
+   *
+   * @param value Input vector.
+   * @param active Number of leading entries to inspect.
+   * @param divide_by_scale Prepared division by the component scale.
+   * @param sum Running sum of scaled squared magnitudes.
+   */
+  static void compute(const Vector<T, N> &value, std::size_t active,
+                      const Detail::RepeatedDivision<Real> &divide_by_scale,
+                      Real &sum) {
+    IndexRange::apply<N>([&](std::size_t i) {
+      if (i < active)
+        sum += Scalar<T>::squared_abs(divide_by_scale.apply(value[i]));
+    });
+  }
+};
+
 template <typename T, std::size_t N>
 inline typename Scalar<T>::Real component_scale(const Vector<T, N> &value,
                                                 std::size_t active_size) {
@@ -312,7 +357,9 @@ inline typename Scalar<T>::Real component_scale(const Vector<T, N> &value,
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-  ScaleLoop<T, N, 0>::compute(value, active_size, scale);
+  IndexRange::SelectTraversal<T, N, 1, 1, SharedNorm<T, N>,
+                              ScaleLoop<T, N, 0>>::compute(value, active_size,
+                                                           scale);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
@@ -336,7 +383,11 @@ inline typename Scalar<T>::Real scaled_squared_sum(
 
 #else // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 
-  SquaredSumLoop<T, N, 0>::compute(value, active_size, divide_by_scale, sum);
+  IndexRange::SelectTraversal<T, N, 1, 1, SharedNorm<T, N>,
+                              SquaredSumLoop<T, N, 0>>::compute(value,
+                                                                active_size,
+                                                                divide_by_scale,
+                                                                sum);
 
 #endif // BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 

@@ -23,10 +23,86 @@
 #include "python_numpy_base.hpp"
 #include "python_numpy_templates.hpp"
 
-#include <cstddef>
 #include <utility>
 
 namespace PythonNumpy {
+
+namespace SparseResultOperation {
+/**
+ * @brief Computes transpose(a) * b for sparse operands.
+ *
+ * Writes the product into the CSR storage of the output wrapper using its known
+ * sparsity pattern.
+ *
+ * @tparam Y Python sparse matrix type with the product shape and pattern.
+ * @tparam A Type of the left operand.
+ * @tparam B Type of the right operand.
+ * @param a Left operand, transposed in the product.
+ * @param b Right operand.
+ * @return Sparse matrix containing transpose(a) * b.
+ */
+template <typename Y, typename A, typename B>
+inline Y multiply_transposed(const A &a, const B &b, std::true_type,
+                             std::true_type) {
+  Y out;
+  Base::Matrix::SparseMatrixTransposeMultiplySparse::compute(a, b, out.matrix);
+  return out;
+}
+/**
+ * @brief Computes a * transpose(b) for sparse operands.
+ *
+ * Writes the product into the CSR storage of the output wrapper using its known
+ * sparsity pattern.
+ *
+ * @tparam Y Python sparse matrix type with the product shape and pattern.
+ * @tparam A Type of the left operand.
+ * @tparam B Type of the right operand.
+ * @param a Left operand.
+ * @param b Right operand, transposed in the product.
+ * @return Sparse matrix containing a * transpose(b).
+ */
+template <typename Y, typename A, typename B>
+inline Y multiply_transposed(const A &a, const B &b, std::false_type,
+                             std::true_type) {
+  Y out;
+  Base::Matrix::SparseMatrixMultiplySparseTranspose::compute(a, b, out.matrix);
+  return out;
+}
+/**
+ * @brief Computes transpose(a) * b for sparse operands.
+ *
+ * Wraps the product produced by the base matrix multiplication routine.
+ *
+ * @tparam Y Python sparse matrix type with the product shape and pattern.
+ * @tparam A Type of the left operand.
+ * @tparam B Type of the right operand.
+ * @param a Left operand, transposed in the product.
+ * @param b Right operand.
+ * @return Sparse matrix containing transpose(a) * b.
+ */
+template <typename Y, typename A, typename B>
+inline Y multiply_transposed(const A &a, const B &b, std::true_type,
+                             std::false_type) {
+  return Y(Base::Matrix::matrix_multiply_SparseATranspose_mul_SparseB(a, b));
+}
+/**
+ * @brief Computes a * transpose(b) for sparse operands.
+ *
+ * Wraps the product produced by the base matrix multiplication routine.
+ *
+ * @tparam Y Python sparse matrix type with the product shape and pattern.
+ * @tparam A Type of the left operand.
+ * @tparam B Type of the right operand.
+ * @param a Left operand.
+ * @param b Right operand, transposed in the product.
+ * @return Sparse matrix containing a * transpose(b).
+ */
+template <typename Y, typename A, typename B>
+inline Y multiply_transposed(const A &a, const B &b, std::false_type,
+                             std::false_type) {
+  return Y(Base::Matrix::matrix_multiply_SparseA_mul_SparseBTranspose(a, b));
+}
+} // namespace SparseResultOperation
 
 /* (matrix) * (transposed matrix) */
 
@@ -259,8 +335,10 @@ A_mul_BTranspose(const Matrix<DefSparse, T, M, K, SparseAvailable_A> &A,
   using SparseAvailable_A_mul_BT =
       SparseAvailableMatrixMultiply<SparseAvailable_A, SparseAvailable_BT>;
 
-  return Matrix<DefSparse, T, M, N, SparseAvailable_A_mul_BT>(
-      matrix_multiply_SparseA_mul_SparseBTranspose(A.matrix, B.matrix));
+  using Result = Matrix<DefSparse, T, M, N, SparseAvailable_A_mul_BT>;
+  return SparseResultOperation::multiply_transposed<Result>(
+      A.matrix, B.matrix, std::false_type{},
+      SparseResultOperation::Share<T, M, N, K>{});
 }
 
 /* A_mul_BTranspose Type */
@@ -517,9 +595,10 @@ ATranspose_mul_B(const Matrix<DefSparse, T, N, M, SparseAvailable_A> &A,
   using SparseAvailable_AT_mul_B =
       SparseAvailableMatrixMultiply<SparseAvailable_AT, SparseAvailable_B>;
 
-  return Matrix<DefSparse, T, M, K, SparseAvailable_AT_mul_B>(
-      Base::Matrix::matrix_multiply_SparseATranspose_mul_SparseB(A.matrix,
-                                                                 B.matrix));
+  using Result = Matrix<DefSparse, T, M, K, SparseAvailable_AT_mul_B>;
+  return SparseResultOperation::multiply_transposed<Result>(
+      A.matrix, B.matrix, std::true_type{},
+      SparseResultOperation::Share<T, M, N, K>{});
 }
 
 /* ATranspose_mul_B Type */

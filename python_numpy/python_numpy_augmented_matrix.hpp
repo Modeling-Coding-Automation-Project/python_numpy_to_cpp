@@ -49,8 +49,10 @@ struct is_tuple<std::tuple<Args...>> : std::true_type {};
  * @param n The number to compute the square root of.
  * @return The integer square root of n, or 0 if n is not a perfect square.
  */
-constexpr std::size_t get_square_root_impl(std::size_t n, std::size_t i) {
-  return (i * i == n) ? i : (i * i > n) ? 0 : get_square_root_impl(n, i + 1);
+constexpr std::size_t get_square_root_implement(std::size_t n, std::size_t i) {
+  return (i * i == n)  ? i
+         : (i * i > n) ? 0
+                       : get_square_root_implement(n, i + 1);
 }
 
 /**
@@ -59,7 +61,7 @@ constexpr std::size_t get_square_root_impl(std::size_t n, std::size_t i) {
  * @return The integer square root of n, or 0 if n is not a perfect square.
  */
 constexpr std::size_t get_square_root(std::size_t n) {
-  return (n == 0) ? 0 : get_square_root_impl(n, 1);
+  return (n == 0) ? 0 : get_square_root_implement(n, 1);
 }
 
 /**
@@ -414,10 +416,11 @@ inline Value_Type &get_matrix_element_ref(Tuple_Type &matrix_tuple,
  * selected matrix.
  */
 template <typename Tuple_Type, typename Value_Type, std::size_t... Indices>
-inline Value_Type
-dynamic_tuple_access_impl(const Tuple_Type &matrix_tuple, std::size_t tuple_idx,
-                          std::size_t local_row, std::size_t local_col,
-                          index_sequence<Indices...>) {
+inline Value_Type dynamic_tuple_access_implement(const Tuple_Type &matrix_tuple,
+                                                 std::size_t tuple_idx,
+                                                 std::size_t local_row,
+                                                 std::size_t local_col,
+                                                 index_sequence<Indices...>) {
   using FuncType = Value_Type (*)(const Tuple_Type &, std::size_t, std::size_t);
   static const FuncType func_array[] = {
       &get_matrix_element<Indices, Tuple_Type, Value_Type>...};
@@ -469,7 +472,7 @@ dynamic_tuple_access(const Tuple_Type &matrix_tuple, std::size_t tuple_idx,
                      std::size_t local_row, std::size_t local_col) {
   constexpr std::size_t TupleSize = std::tuple_size<Tuple_Type>::value;
 
-  return dynamic_tuple_access_impl<Tuple_Type, Value_Type>(
+  return dynamic_tuple_access_implement<Tuple_Type, Value_Type>(
       matrix_tuple, tuple_idx, local_row, local_col,
       make_index_sequence<TupleSize>{});
 }
@@ -807,7 +810,250 @@ constexpr const std::array<std::size_t, std::tuple_size<Tuple_Type>::value>
 
 /* Matrix Add AugmentedMatrix */
 
+namespace MatrixTraversal {
+/**
+ * @brief Checks whether every block of an augmented matrix supports indexed
+ * access.
+ *
+ * @tparam Blocks Block matrix types in row-major tuple order.
+ * @tparam R Number of block rows.
+ * @tparam C Number of block columns.
+ */
+template <class... Blocks, std::size_t R, std::size_t C>
+struct SupportsAccess<AugmentedMatrix<std::tuple<Blocks...>, R, C>>
+    : Base::Matrix::TemplatesOperation::SparseDetail::All<
+          SupportsAccess<Blocks>::value...> {};
+
+/**
+ * @brief Locates the block containing a logical matrix coordinate.
+ *
+ * The search splits the block rows first, using their cumulative heights as
+ * boundaries. A single block row is searched by column.
+ *
+ * @tparam A Augmented matrix type providing the block dimensions.
+ * @tparam R First block row in the search region.
+ * @tparam Rows Number of block rows in the region.
+ * @tparam C First block column in the search region.
+ * @tparam Cols Number of block columns in the region.
+ * @tparam SplitRows True while the region contains multiple block rows.
+ * @tparam SplitCols True while the region contains multiple block columns.
+ */
+template <class A, std::size_t R, std::size_t Rows, std::size_t C,
+          std::size_t Cols, bool SplitRows = (Rows > 1),
+          bool SplitCols = (Cols > 1)>
+struct BlockRegion {
+  /**
+   * @brief Searches the half of the block rows that contains the requested
+   * row.
+   *
+   * @tparam Tuple Tuple containing the blocks, with the caller's const
+   *     qualification.
+   * @tparam Operation Callable accepting a block and its local row and column.
+   * @param blocks Blocks in the augmented matrix's row-major block order.
+   * @param row Zero-based row in the complete matrix.
+   * @param col Zero-based column in the complete matrix.
+   * @param op Operation to invoke on the matching block.
+   * @return The result of the block operation.
+   */
+  template <class Tuple, class Operation>
+  static typename Operation::Result
+  visit(Tuple &blocks, std::size_t row, std::size_t col, const Operation &op) {
+    constexpr std::size_t mid = R + Rows / 2;
+    constexpr std::size_t cut = AugmentedMatrixAction::calculate_total_rows(
+        A::ELEMENT_ROWS, mid, A::COL_BLOCKS);
+    return row < cut ? BlockRegion<A, R, Rows / 2, C, Cols>::visit(blocks, row,
+                                                                   col, op)
+                     : BlockRegion<A, mid, Rows - Rows / 2, C, Cols>::visit(
+                           blocks, row, col, op);
+  }
+};
+/**
+ * @brief Locates a block column within a single block row.
+ *
+ * Each step compares the logical column with the accumulated widths of the
+ * columns preceding the midpoint.
+ *
+ * @tparam A Augmented matrix type providing the block dimensions.
+ * @tparam R Index of the selected block row.
+ * @tparam C First block column in the search region.
+ * @tparam Cols Number of block columns in the region.
+ */
+template <class A, std::size_t R, std::size_t C, std::size_t Cols>
+struct BlockRegion<A, R, 1, C, Cols, false, true> {
+  /**
+   * @brief Searches the half of the block columns that contains the requested
+   * column.
+   *
+   * @tparam Tuple Tuple containing the blocks, with the caller's const
+   *     qualification.
+   * @tparam Operation Callable accepting a block and its local row and column.
+   * @param blocks Blocks in the augmented matrix's row-major block order.
+   * @param row Zero-based row in the complete matrix.
+   * @param col Zero-based column in the complete matrix.
+   * @param op Operation to invoke on the matching block.
+   * @return The result of the block operation.
+   */
+  template <class Tuple, class Operation>
+  static typename Operation::Result
+  visit(Tuple &blocks, std::size_t row, std::size_t col, const Operation &op) {
+    constexpr std::size_t mid = C + Cols / 2;
+    constexpr std::size_t cut =
+        AugmentedMatrixAction::calculate_total_cols(A::ELEMENT_COLS, mid);
+    return col < cut
+               ? BlockRegion<A, R, 1, C, Cols / 2>::visit(blocks, row, col, op)
+               : BlockRegion<A, R, 1, mid, Cols - Cols / 2>::visit(blocks, row,
+                                                                   col, op);
+  }
+};
+/**
+ * @brief Resolves a one-block region to a tuple element and local coordinates.
+ *
+ * @tparam A Augmented matrix type providing the block dimensions.
+ * @tparam R Index of the selected block row.
+ * @tparam C Index of the selected block column.
+ */
+template <class A, std::size_t R, std::size_t C>
+struct BlockRegion<A, R, 1, C, 1, false, false> {
+  /**
+   * @brief Invokes the operation using coordinates relative to the selected
+   * block.
+   *
+   * @tparam Tuple Tuple containing the blocks, with the caller's const
+   *     qualification.
+   * @tparam Operation Callable accepting a block and its local row and column.
+   * @param blocks Blocks in the augmented matrix's row-major block order.
+   * @param row Zero-based row in the complete matrix.
+   * @param col Zero-based column in the complete matrix.
+   * @param op Operation to invoke on the matching block.
+   * @return The result of the block operation.
+   */
+  template <class Tuple, class Operation>
+  static typename Operation::Result
+  visit(Tuple &blocks, std::size_t row, std::size_t col, const Operation &op) {
+    constexpr std::size_t top = AugmentedMatrixAction::calculate_total_rows(
+        A::ELEMENT_ROWS, R, A::COL_BLOCKS);
+    constexpr std::size_t left =
+        AugmentedMatrixAction::calculate_total_cols(A::ELEMENT_COLS, C);
+    return op(std::get<R * A::COL_BLOCKS + C>(blocks), row - top, col - left);
+  }
+};
+
+/**
+ * @brief Reads a value from the block selected by BlockRegion.
+ *
+ * @tparam T Value type returned to the augmented matrix reader.
+ */
+template <class T> struct ReadBlock {
+  using Result = T;
+  /**
+   * @brief Reads an element using coordinates within this block.
+   *
+   * @tparam Block Type of the selected matrix block.
+   * @param b Source block.
+   * @param r Zero-based row within the block.
+   * @param c Zero-based column within the block.
+   * @return The value at (r, c), including a structural zero.
+   */
+  template <class Block>
+  T operator()(const Block &b, std::size_t r, std::size_t c) const {
+    return MatrixTraversal::read(b, r, c);
+  }
+};
+/**
+ * @brief Carries the value to assign to the block selected by BlockRegion.
+ *
+ * @tparam V Type of the value referenced during the write.
+ */
+template <class V> struct WriteBlock {
+  using Result = void;
+  const V &value;
+  /**
+   * @brief Writes the referenced value through the block's storage-aware
+   * accessor.
+   *
+   * @tparam Block Type of the selected matrix block.
+   * @param[in,out] b Block containing the destination.
+   * @param r Zero-based row within the block.
+   * @param c Zero-based column within the block.
+   */
+  template <class Block>
+  void operator()(Block &b, std::size_t r, std::size_t c) const {
+    MatrixTraversal::write(b, r, c, value);
+  }
+};
+/**
+ * @brief Reads one logical element of an augmented matrix.
+ *
+ * @tparam Tuple Tuple of matrix blocks in row-major block order.
+ * @tparam R Number of block rows.
+ * @tparam C Number of block columns.
+ * @param a Augmented matrix containing the coordinate.
+ * @param row Zero-based row in the complete matrix.
+ * @param col Zero-based column in the complete matrix.
+ * @return Value read from the corresponding block.
+ */
+template <class Tuple, std::size_t R, std::size_t C>
+inline typename AugmentedMatrix<Tuple, R, C>::Value_Type
+read(const AugmentedMatrix<Tuple, R, C> &a, std::size_t row, std::size_t col) {
+  using A = AugmentedMatrix<Tuple, R, C>;
+  return BlockRegion<A, 0, A::ROW_BLOCKS, 0, A::COL_BLOCKS>::visit(
+      a.matrix, row, col, ReadBlock<typename A::Value_Type>{});
+}
+/**
+ * @brief Assigns a logical element through its containing block.
+ *
+ * @tparam Tuple Tuple of matrix blocks in row-major block order.
+ * @tparam R Number of block rows.
+ * @tparam C Number of block columns.
+ * @tparam V Type of the value to write.
+ * @param[in,out] a Augmented matrix containing the destination.
+ * @param row Zero-based row in the complete matrix.
+ * @param col Zero-based column in the complete matrix.
+ * @param value Value passed to the block's write accessor.
+ */
+template <class Tuple, std::size_t R, std::size_t C, class V>
+inline void write(AugmentedMatrix<Tuple, R, C> &a, std::size_t row,
+                  std::size_t col, const V &value) {
+  using A = AugmentedMatrix<Tuple, R, C>;
+  BlockRegion<A, 0, A::ROW_BLOCKS, 0, A::COL_BLOCKS>::visit(
+      a.matrix, row, col, WriteBlock<V>{value});
+}
+} // namespace MatrixTraversal
+
 namespace AugmentedMatrixAddMatrix {
+
+/**
+ * @brief Implements addition on augmented matrices using shared coordinate
+ * traversal.
+ *
+ * Rows and columns are visited in descending order. Block lookup translates
+ * each logical coordinate to the supplying block.
+ */
+struct Shared {
+  /**
+   * @brief Writes the sum of the corresponding entries to each output
+   * coordinate.
+   *
+   * @tparam A Left operand type.
+   * @tparam B Right operand type.
+   * @tparam Out Destination matrix type.
+   * @param a Left operand.
+   * @param b Right operand.
+   * @param[out] out Matrix receiving the result.
+   */
+  template <class A, class B, class Out>
+  static void compute(const A &a, const B &b, Out &out) {
+    static_assert(Out::ROWS <= A::ROWS && Out::COLS <= A::COLS &&
+                      Out::ROWS <= B::ROWS && Out::COLS <= B::COLS,
+                  "Operands must cover the result.");
+    Base::Matrix::IndexRange::apply_matrix_reverse<Out::ROWS, Out::COLS>(
+        [&](std::size_t r, std::size_t c) {
+          MatrixTraversal::write(out, r, c,
+                                 MatrixTraversal::read(a, r, c) +
+                                     MatrixTraversal::read(b, r, c));
+        });
+  }
+};
 
 template <typename Matrix_A_Type, typename Matrix_B_Type,
           typename Matrix_Result_Type, std::size_t I, std::size_t J_idx>
@@ -894,8 +1140,15 @@ template <typename Matrix_A_Type, typename Matrix_B_Type,
           typename Matrix_Result_Type>
 inline void compute(const Matrix_A_Type &A, const Matrix_B_Type &B,
                     Matrix_Result_Type &result) {
-  Column<Matrix_A_Type, Matrix_B_Type, Matrix_Result_Type,
-         Matrix_Result_Type::ROWS - 1>::compute(A, B, result);
+  using Kernel = typename std::conditional<
+      MatrixTraversal::SupportsAccess<Matrix_A_Type>::value &&
+          MatrixTraversal::SupportsAccess<Matrix_B_Type>::value &&
+          Base::Matrix::IndexRange::UseSharedTraversal<
+              Matrix_Result_Type::ROWS, Matrix_Result_Type::COLS>::value,
+      Shared,
+      Column<Matrix_A_Type, Matrix_B_Type, Matrix_Result_Type,
+             Matrix_Result_Type::ROWS - 1>>::type;
+  Kernel::compute(A, B, result);
 }
 
 } // namespace AugmentedMatrixAddMatrix
@@ -1046,6 +1299,39 @@ operator+(const AugmentedMatrix<Tuple_A_Type, RA, CA> &augmented_matrix_a,
 
 namespace AugmentedMatrixSubMatrix {
 
+/**
+ * @brief Implements subtraction on augmented matrices using shared coordinate
+ * traversal.
+ *
+ * Rows and columns are visited in descending order. Block lookup translates
+ * each logical coordinate to the supplying block.
+ */
+struct Shared {
+  /**
+   * @brief Writes the left entry minus the right entry to each output
+   * coordinate.
+   *
+   * @tparam A Left operand type.
+   * @tparam B Right operand type.
+   * @tparam Out Destination matrix type.
+   * @param a Left operand.
+   * @param b Right operand.
+   * @param[out] out Matrix receiving the result.
+   */
+  template <class A, class B, class Out>
+  static void compute(const A &a, const B &b, Out &out) {
+    static_assert(Out::ROWS <= A::ROWS && Out::COLS <= A::COLS &&
+                      Out::ROWS <= B::ROWS && Out::COLS <= B::COLS,
+                  "Operands must cover the result.");
+    Base::Matrix::IndexRange::apply_matrix_reverse<Out::ROWS, Out::COLS>(
+        [&](std::size_t r, std::size_t c) {
+          MatrixTraversal::write(out, r, c,
+                                 MatrixTraversal::read(a, r, c) -
+                                     MatrixTraversal::read(b, r, c));
+        });
+  }
+};
+
 template <typename Matrix_A_Type, typename Matrix_B_Type,
           typename Matrix_Result_Type, std::size_t I, std::size_t J_idx>
 struct Row {
@@ -1131,8 +1417,15 @@ template <typename Matrix_A_Type, typename Matrix_B_Type,
           typename Matrix_Result_Type>
 inline void compute(const Matrix_A_Type &A, const Matrix_B_Type &B,
                     Matrix_Result_Type &result) {
-  Column<Matrix_A_Type, Matrix_B_Type, Matrix_Result_Type,
-         Matrix_Result_Type::ROWS - 1>::compute(A, B, result);
+  using Kernel = typename std::conditional<
+      MatrixTraversal::SupportsAccess<Matrix_A_Type>::value &&
+          MatrixTraversal::SupportsAccess<Matrix_B_Type>::value &&
+          Base::Matrix::IndexRange::UseSharedTraversal<
+              Matrix_Result_Type::ROWS, Matrix_Result_Type::COLS>::value,
+      Shared,
+      Column<Matrix_A_Type, Matrix_B_Type, Matrix_Result_Type,
+             Matrix_Result_Type::ROWS - 1>>::type;
+  Kernel::compute(A, B, result);
 }
 
 } // namespace AugmentedMatrixSubMatrix
@@ -1281,6 +1574,32 @@ operator-(const AugmentedMatrix<Tuple_A_Type, RA, CA> &augmented_matrix_a,
 
 namespace AugmentedMatrixUnaryMinus {
 
+/**
+ * @brief Implements negation on augmented matrices using shared coordinate
+ * traversal.
+ *
+ * Rows and columns are visited in descending order. Block lookup translates
+ * each logical coordinate to the supplying block.
+ */
+struct Shared {
+  /**
+   * @brief Writes the negated input entry to each output coordinate.
+   *
+   * @tparam A Input matrix type.
+   * @tparam Out Destination matrix type.
+   * @param a Matrix to negate.
+   * @param[out] out Matrix receiving the result.
+   */
+  template <class A, class Out> static void compute(const A &a, Out &out) {
+    static_assert(Out::ROWS <= A::ROWS && Out::COLS <= A::COLS,
+                  "Operands must cover the result.");
+    Base::Matrix::IndexRange::apply_matrix_reverse<Out::ROWS, Out::COLS>(
+        [&](std::size_t r, std::size_t c) {
+          MatrixTraversal::write(out, r, c, -MatrixTraversal::read(a, r, c));
+        });
+  }
+};
+
 template <typename Matrix_A_Type, typename Matrix_Result_Type, std::size_t I,
           std::size_t J_idx>
 struct Row {
@@ -1349,8 +1668,14 @@ struct Column<Matrix_A_Type, Matrix_Result_Type, 0> {
  */
 template <typename Matrix_A_Type, typename Matrix_Result_Type>
 inline void compute(const Matrix_A_Type &A, Matrix_Result_Type &result) {
-  Column<Matrix_A_Type, Matrix_Result_Type,
-         Matrix_Result_Type::ROWS - 1>::compute(A, result);
+  using Kernel = typename std::conditional<
+      MatrixTraversal::SupportsAccess<Matrix_A_Type>::value &&
+          Base::Matrix::IndexRange::UseSharedTraversal<
+              Matrix_Result_Type::ROWS, Matrix_Result_Type::COLS>::value,
+      Shared,
+      Column<Matrix_A_Type, Matrix_Result_Type,
+             Matrix_Result_Type::ROWS - 1>>::type;
+  Kernel::compute(A, result);
 }
 
 } // namespace AugmentedMatrixUnaryMinus
@@ -1393,6 +1718,42 @@ inline auto operator-(
 /* Matrix Mul AugmentedMatrix */
 
 namespace AugmentedMatrixMulMatrix {
+
+/**
+ * @brief Implements matrix multiplication on augmented matrices using shared
+ * coordinate traversal.
+ *
+ * Each output row and column is visited in descending order. Within an entry,
+ * products are formed in ascending inner-index order.
+ */
+struct Shared {
+  /**
+   * @brief Writes the dot product of the corresponding row and column to each
+   * output coordinate.
+   *
+   * @tparam A Left operand type.
+   * @tparam B Right operand type.
+   * @tparam Out Destination matrix type.
+   * @param a Matrix supplying the product rows.
+   * @param b Matrix supplying the product columns.
+   * @param[out] out Matrix receiving the result.
+   */
+  template <class A, class B, class Out>
+  static void compute(const A &a, const B &b, Out &out) {
+    static_assert(A::COLS == B::ROWS, "Inner matrix dimensions must agree.");
+    Base::Matrix::IndexRange::apply_matrix_reverse<Out::ROWS, Out::COLS>(
+        [&](std::size_t r, std::size_t c) {
+          MatrixTraversal::write(
+              out, r, c,
+              Base::Matrix::IndexRange::sum_products<typename Out::Value_Type,
+                                                     A::COLS>(
+                  [&](std::size_t k) {
+                    return MatrixTraversal::read(a, r, k) *
+                           MatrixTraversal::read(b, k, c);
+                  }));
+        });
+  }
+};
 
 template <typename Matrix_A_Type, typename Matrix_B_Type, typename Value_Type,
           std::size_t I, std::size_t J, std::size_t K_idx>
@@ -1516,8 +1877,16 @@ template <typename Matrix_A_Type, typename Matrix_B_Type,
           typename Matrix_Result_Type>
 inline void compute(const Matrix_A_Type &A, const Matrix_B_Type &B,
                     Matrix_Result_Type &result) {
-  Column<Matrix_A_Type, Matrix_B_Type, Matrix_Result_Type,
-         Matrix_Result_Type::ROWS - 1>::compute(A, B, result);
+  using Kernel = typename std::conditional<
+      MatrixTraversal::SupportsAccess<Matrix_A_Type>::value &&
+          MatrixTraversal::SupportsAccess<Matrix_B_Type>::value &&
+          Base::Matrix::IndexRange::UseSharedTraversal<
+              Matrix_Result_Type::ROWS, Matrix_Result_Type::COLS,
+              Matrix_A_Type::COLS>::value,
+      Shared,
+      Column<Matrix_A_Type, Matrix_B_Type, Matrix_Result_Type,
+             Matrix_Result_Type::ROWS - 1>>::type;
+  Kernel::compute(A, B, result);
 }
 
 } // namespace AugmentedMatrixMulMatrix

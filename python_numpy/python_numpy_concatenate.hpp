@@ -33,10 +33,272 @@
 #include "python_numpy_base.hpp"
 #include "python_numpy_templates.hpp"
 
-#include <cstddef>
 #include <utility>
 
 namespace PythonNumpy {
+
+namespace ConcatenateTraversal {
+/**
+ * @brief Reads an entry of a vertically concatenated matrix.
+ *
+ * Rows after the first input are addressed relative to the start of the second
+ * input.
+ *
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @param a Upper matrix.
+ * @param b Lower matrix.
+ * @param row Row in the combined matrix.
+ * @param col Column in the combined matrix.
+ * @return Value at (row, col) in the combined matrix.
+ */
+template <typename A, typename B>
+inline typename A::Value_Complex_Type
+read(const A &a, const B &b, std::size_t row, std::size_t col, std::true_type) {
+  return row < A::ROWS ? MatrixTraversal::read(a, row, col)
+                       : MatrixTraversal::read(b, row - A::ROWS, col);
+}
+/**
+ * @brief Reads an entry of a horizontally concatenated matrix.
+ *
+ * Columns after the first input are addressed relative to the start of the
+ * second input.
+ *
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @param a Left matrix.
+ * @param b Right matrix.
+ * @param row Row in the combined matrix.
+ * @param col Column in the combined matrix.
+ * @return Value at (row, col) in the combined matrix.
+ */
+template <typename A, typename B>
+inline typename A::Value_Complex_Type read(const A &a, const B &b,
+                                           std::size_t row, std::size_t col,
+                                           std::false_type) {
+  return col < A::COLS ? MatrixTraversal::read(a, row, col)
+                       : MatrixTraversal::read(b, row, col - A::COLS);
+}
+/**
+ * @brief Copies the concatenation of two matrices into a dense destination.
+ *
+ * Writes each destination column in storage order.
+ *
+ * @tparam T Destination element type.
+ * @tparam M Destination row count.
+ * @tparam N Destination column count.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @tparam Direction Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @param y Destination matrix with the concatenated shape.
+ * @param a First input matrix.
+ * @param b Second input matrix.
+ * @param direction Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ */
+template <typename T, std::size_t M, std::size_t N, typename A, typename B,
+          typename Direction>
+inline void shared(Base::Matrix::Matrix<T, M, N> &y, const A &a, const B &b,
+                   Direction direction) {
+  Base::Matrix::IndexRange::apply<N>([&](std::size_t col) {
+    Base::Matrix::IndexRange::apply<M>([&](std::size_t row) {
+      y.data[col][row] = read(a, b, row, col, direction);
+    });
+  });
+}
+/**
+ * @brief Copies the concatenation of two matrices into a sparse destination.
+ *
+ * Visits only the columns stored in each destination CSR row.
+ *
+ * @tparam T Destination element type.
+ * @tparam M Destination row count.
+ * @tparam N Destination column count.
+ * @tparam I Type containing the CSR column indices.
+ * @tparam P Type containing the CSR row offsets.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @tparam Direction Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @param y Destination matrix with the concatenated shape and sparsity pattern.
+ * @param a First input matrix.
+ * @param b Second input matrix.
+ * @param direction Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ */
+template <typename T, std::size_t M, std::size_t N, typename I, typename P,
+          typename A, typename B, typename Direction>
+inline void shared(Base::Matrix::CompiledSparseMatrix<T, M, N, I, P> &y,
+                   const A &a, const B &b, Direction direction) {
+  Base::Matrix::IndexRange::apply<M>([&](std::size_t row) {
+    Base::Matrix::IndexRange::apply_span<P::list[M]>(
+        P::list[row], P::list[row + 1] - P::list[row], [&](std::size_t k) {
+          y.values[k] = read(a, b, row, I::list[k], direction);
+        });
+  });
+}
+/**
+ * @brief Stacks the first matrix above the second.
+ *
+ * Uses the corresponding base matrix concatenation routine.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @param y Destination with the combined shape.
+ * @param a Upper matrix.
+ * @param b Lower matrix.
+ */
+template <typename Y, typename A, typename B>
+inline void update_implement(Y &y, const A &a, const B &b, std::true_type,
+                             std::false_type) {
+  Base::Matrix::update_vertically_concatenated_matrix(y.matrix, a.matrix,
+                                                      b.matrix);
+}
+/**
+ * @brief Places the second matrix to the right of the first.
+ *
+ * Uses the corresponding base matrix concatenation routine.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @param y Destination with the combined shape.
+ * @param a Left matrix.
+ * @param b Right matrix.
+ */
+template <typename Y, typename A, typename B>
+inline void update_implement(Y &y, const A &a, const B &b, std::false_type,
+                             std::false_type) {
+  Base::Matrix::update_horizontally_concatenated_matrix(y.matrix, a.matrix,
+                                                        b.matrix);
+}
+/**
+ * @brief Updates the destination with the requested concatenation.
+ *
+ * Reads the appropriate input for each stored output coordinate.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @tparam D Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @param y Destination with the combined shape.
+ * @param a First input matrix.
+ * @param b Second input matrix.
+ * @param d Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ */
+template <typename Y, typename A, typename B, typename D>
+inline void update_implement(Y &y, const A &a, const B &b, D d,
+                             std::true_type) {
+  shared(y.matrix, a, b, d);
+}
+/**
+ * @brief Updates the destination with the requested concatenation.
+ *
+ * The destination shape, scalar type and build configuration determine which
+ * traversal is used.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @tparam D Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @param y Destination with the combined shape.
+ * @param a First input matrix.
+ * @param b Second input matrix.
+ * @param d Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ */
+template <typename Y, typename A, typename B, typename D>
+inline void update(Y &y, const A &a, const B &b, D d) {
+  update_implement(y, a, b, d,
+                   SparseResultOperation::Share<typename Y::Value_Complex_Type,
+                                                Y::ROWS, Y::COLS>{});
+}
+/**
+ * @brief Stacks the first matrix above the second.
+ *
+ * Uses the corresponding base matrix concatenation routine.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @param a Upper matrix.
+ * @param b Lower matrix.
+ * @return Matrix containing both inputs in the requested order.
+ */
+template <typename Y, typename A, typename B>
+inline Y make_implement(const A &a, const B &b, std::true_type,
+                        std::false_type) {
+  return Y(Base::Matrix::concatenate_vertically(a.matrix, b.matrix));
+}
+/**
+ * @brief Places the second matrix to the right of the first.
+ *
+ * Uses the corresponding base matrix concatenation routine.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @param a Left matrix.
+ * @param b Right matrix.
+ * @return Matrix containing both inputs in the requested order.
+ */
+template <typename Y, typename A, typename B>
+inline Y make_implement(const A &a, const B &b, std::false_type,
+                        std::false_type) {
+  return Y(Base::Matrix::concatenate_horizontally(a.matrix, b.matrix));
+}
+/**
+ * @brief Builds a matrix containing the requested concatenation.
+ *
+ * Reads the appropriate input for each stored output coordinate.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @tparam D Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @param a First input matrix.
+ * @param b Second input matrix.
+ * @param d Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @return Matrix containing both inputs in the requested order.
+ */
+template <typename Y, typename A, typename B, typename D>
+inline Y make_implement(const A &a, const B &b, D d, std::true_type) {
+  Y out;
+  shared(out.matrix, a, b, d);
+  return out;
+}
+/**
+ * @brief Builds a matrix containing the requested concatenation.
+ *
+ * The destination shape, scalar type and build configuration determine which
+ * traversal is used.
+ *
+ * @tparam Y Type of the concatenated matrix.
+ * @tparam A First input matrix type.
+ * @tparam B Second input matrix type.
+ * @tparam D Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @param a First input matrix.
+ * @param b Second input matrix.
+ * @param d Direction tag (true for vertical concatenation, false for
+ * horizontal).
+ * @return Matrix containing both inputs in the requested order.
+ */
+template <typename Y, typename A, typename B, typename D>
+inline Y make(const A &a, const B &b, D d) {
+  return make_implement<Y>(
+      a, b, d,
+      SparseResultOperation::Share<typename Y::Value_Complex_Type, Y::ROWS,
+                                   Y::COLS>{});
+}
+} // namespace ConcatenateTraversal
 
 /* Concatenate vertically */
 
@@ -64,8 +326,7 @@ update_vertically_concatenated_matrix(Matrix<DefDense, T, (M + P), N> &Y,
                                       const Matrix<DefDense, T, M, N> &A,
                                       const Matrix<DefDense, T, P, N> &B) {
 
-  Base::Matrix::update_vertically_concatenated_matrix(Y.matrix, A.matrix,
-                                                      B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -90,8 +351,8 @@ inline auto concatenate_vertically(const Matrix<DefDense, T, M, N> &A,
                                    const Matrix<DefDense, T, P, N> &B)
     -> Matrix<DefDense, T, (M + P), N> {
 
-  return Matrix<DefDense, T, (M + P), N>(
-      Base::Matrix::concatenate_vertically(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<Matrix<DefDense, T, (M + P), N>>(
+      A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -118,8 +379,7 @@ inline void update_vertically_concatenated_matrix(
                                                 DiagAvailable<N>>> &Y,
     const Matrix<DefDense, T, M, N> &A, const Matrix<DefDiag, T, N> &B) {
 
-  Base::Matrix::update_vertically_concatenated_matrix(Y.matrix, A.matrix,
-                                                      B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -146,10 +406,11 @@ inline auto concatenate_vertically(const Matrix<DefDense, T, M, N> &A,
               ConcatenateSparseAvailableVertically<DenseAvailable<M, N>,
                                                    DiagAvailable<N>>> {
 
-  return Matrix<DefSparse, T, (M + N), N,
-                ConcatenateSparseAvailableVertically<DenseAvailable<M, N>,
-                                                     DiagAvailable<N>>>(
-      Base::Matrix::concatenate_vertically(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, (M + N), N,
+             ConcatenateSparseAvailableVertically<DenseAvailable<M, N>,
+                                                  DiagAvailable<N>>>>(
+      A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -179,8 +440,7 @@ inline void update_vertically_concatenated_matrix(
     const Matrix<DefDense, T, M, N> &A,
     const Matrix<DefSparse, T, P, N, SparseAvailable_B> &B) {
 
-  Base::Matrix::update_vertically_concatenated_matrix(Y.matrix, A.matrix,
-                                                      B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -210,10 +470,11 @@ concatenate_vertically(const Matrix<DefDense, T, M, N> &A,
               ConcatenateSparseAvailableVertically<DenseAvailable<M, N>,
                                                    SparseAvailable_B>> {
 
-  return Matrix<DefSparse, T, (M + P), N,
-                ConcatenateSparseAvailableVertically<DenseAvailable<M, N>,
-                                                     SparseAvailable_B>>(
-      Base::Matrix::concatenate_vertically(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, (M + P), N,
+             ConcatenateSparseAvailableVertically<DenseAvailable<M, N>,
+                                                  SparseAvailable_B>>>(
+      A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -240,8 +501,7 @@ inline void update_vertically_concatenated_matrix(
                                                 DenseAvailable<P, M>>> &Y,
     const Matrix<DefDiag, T, M> &A, const Matrix<DefDense, T, P, M> &B) {
 
-  Base::Matrix::update_vertically_concatenated_matrix(Y.matrix, A.matrix,
-                                                      B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -268,10 +528,11 @@ inline auto concatenate_vertically(const Matrix<DefDiag, T, M> &A,
               ConcatenateSparseAvailableVertically<DiagAvailable<M>,
                                                    DenseAvailable<P, M>>> {
 
-  return Matrix<DefSparse, T, (M + P), M,
-                ConcatenateSparseAvailableVertically<DiagAvailable<M>,
-                                                     DenseAvailable<P, M>>>(
-      Base::Matrix::concatenate_vertically(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, (M + P), M,
+             ConcatenateSparseAvailableVertically<DiagAvailable<M>,
+                                                  DenseAvailable<P, M>>>>(
+      A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -296,8 +557,7 @@ inline void update_vertically_concatenated_matrix(
                                                 DiagAvailable<M>>> &Y,
     const Matrix<DefDiag, T, M> &A, const Matrix<DefDiag, T, M> &B) {
 
-  Base::Matrix::update_vertically_concatenated_matrix(Y.matrix, A.matrix,
-                                                      B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -322,10 +582,11 @@ inline auto concatenate_vertically(const Matrix<DefDiag, T, M> &A,
               ConcatenateSparseAvailableVertically<DiagAvailable<M>,
                                                    DiagAvailable<M>>> {
 
-  return Matrix<
-      DefSparse, T, (2 * M), M,
-      ConcatenateSparseAvailableVertically<DiagAvailable<M>, DiagAvailable<M>>>(
-      Base::Matrix::concatenate_vertically(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, (2 * M), M,
+             ConcatenateSparseAvailableVertically<DiagAvailable<M>,
+                                                  DiagAvailable<M>>>>(
+      A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -353,8 +614,7 @@ inline void update_vertically_concatenated_matrix(
     const Matrix<DefDiag, T, M> &A,
     const Matrix<DefSparse, T, P, M, SparseAvailable_B> &B) {
 
-  Base::Matrix::update_vertically_concatenated_matrix(Y.matrix, A.matrix,
-                                                      B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -382,10 +642,11 @@ concatenate_vertically(const Matrix<DefDiag, T, M> &A,
               ConcatenateSparseAvailableVertically<DiagAvailable<M>,
                                                    SparseAvailable_B>> {
 
-  return Matrix<DefSparse, T, (M + P), M,
-                ConcatenateSparseAvailableVertically<DiagAvailable<M>,
-                                                     SparseAvailable_B>>(
-      Base::Matrix::concatenate_vertically(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, (M + P), M,
+             ConcatenateSparseAvailableVertically<DiagAvailable<M>,
+                                                  SparseAvailable_B>>>(
+      A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -415,8 +676,7 @@ inline void update_vertically_concatenated_matrix(
     const Matrix<DefSparse, T, M, N, SparseAvailable_A> &A,
     const Matrix<DefDense, T, P, N> &B) {
 
-  Base::Matrix::update_vertically_concatenated_matrix(Y.matrix, A.matrix,
-                                                      B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -446,10 +706,11 @@ concatenate_vertically(const Matrix<DefSparse, T, M, N, SparseAvailable_A> &A,
               ConcatenateSparseAvailableVertically<SparseAvailable_A,
                                                    DenseAvailable<P, N>>> {
 
-  return Matrix<DefSparse, T, (M + P), N,
-                ConcatenateSparseAvailableVertically<SparseAvailable_A,
-                                                     DenseAvailable<P, N>>>(
-      Base::Matrix::concatenate_vertically(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, (M + P), N,
+             ConcatenateSparseAvailableVertically<SparseAvailable_A,
+                                                  DenseAvailable<P, N>>>>(
+      A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -477,8 +738,7 @@ inline void update_vertically_concatenated_matrix(
     const Matrix<DefSparse, T, M, N, SparseAvailable_A> &A,
     const Matrix<DefDiag, T, N> &B) {
 
-  Base::Matrix::update_vertically_concatenated_matrix(Y.matrix, A.matrix,
-                                                      B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -506,10 +766,11 @@ concatenate_vertically(const Matrix<DefSparse, T, M, N, SparseAvailable_A> &A,
               ConcatenateSparseAvailableVertically<SparseAvailable_A,
                                                    DiagAvailable<N>>> {
 
-  return Matrix<DefSparse, T, (M + N), N,
-                ConcatenateSparseAvailableVertically<SparseAvailable_A,
-                                                     DiagAvailable<N>>>(
-      Base::Matrix::concatenate_vertically(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, (M + N), N,
+             ConcatenateSparseAvailableVertically<SparseAvailable_A,
+                                                  DiagAvailable<N>>>>(
+      A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -539,8 +800,7 @@ inline void update_vertically_concatenated_matrix(
     const Matrix<DefSparse, T, M, N, SparseAvailable_A> &A,
     const Matrix<DefSparse, T, P, N, SparseAvailable_B> &B) {
 
-  Base::Matrix::update_vertically_concatenated_matrix(Y.matrix, A.matrix,
-                                                      B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, true>{});
 }
 
 /**
@@ -570,10 +830,11 @@ concatenate_vertically(const Matrix<DefSparse, T, M, N, SparseAvailable_A> &A,
               ConcatenateSparseAvailableVertically<SparseAvailable_A,
                                                    SparseAvailable_B>> {
 
-  return Matrix<DefSparse, T, (M + P), N,
-                ConcatenateSparseAvailableVertically<SparseAvailable_A,
-                                                     SparseAvailable_B>>(
-      Base::Matrix::concatenate_vertically(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, (M + P), N,
+             ConcatenateSparseAvailableVertically<SparseAvailable_A,
+                                                  SparseAvailable_B>>>(
+      A, B, std::integral_constant<bool, true>{});
 }
 
 /* Concatenate horizontally */
@@ -602,8 +863,7 @@ update_horizontally_concatenated_matrix(Matrix<DefDense, T, M, (N + L)> &Y,
                                         const Matrix<DefDense, T, M, N> &A,
                                         const Matrix<DefDense, T, M, L> &B) {
 
-  Base::Matrix::update_horizontally_concatenated_matrix(Y.matrix, A.matrix,
-                                                        B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -628,8 +888,8 @@ inline auto concatenate_horizontally(const Matrix<DefDense, T, M, N> &A,
                                      const Matrix<DefDense, T, M, L> &B)
     -> Matrix<DefDense, T, M, (N + L)> {
 
-  return Matrix<DefDense, T, M, (N + L)>(
-      Base::Matrix::concatenate_horizontally(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<Matrix<DefDense, T, M, (N + L)>>(
+      A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -656,8 +916,7 @@ inline void update_horizontally_concatenated_matrix(
                                                   DiagAvailable<M>>> &Y,
     const Matrix<DefDense, T, M, N> &A, const Matrix<DefDiag, T, M> &B) {
 
-  Base::Matrix::update_horizontally_concatenated_matrix(Y.matrix, A.matrix,
-                                                        B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -684,10 +943,11 @@ inline auto concatenate_horizontally(const Matrix<DefDense, T, M, N> &A,
               ConcatenateSparseAvailableHorizontally<DenseAvailable<M, N>,
                                                      DiagAvailable<M>>> {
 
-  return Matrix<DefSparse, T, M, (M + N),
-                ConcatenateSparseAvailableHorizontally<DenseAvailable<M, N>,
-                                                       DiagAvailable<M>>>(
-      Base::Matrix::concatenate_horizontally(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, M, (M + N),
+             ConcatenateSparseAvailableHorizontally<DenseAvailable<M, N>,
+                                                    DiagAvailable<M>>>>(
+      A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -716,8 +976,7 @@ inline void update_horizontally_concatenated_matrix(
     const Matrix<DefDense, T, M, N> &A,
     const Matrix<DefSparse, T, M, L, SparseAvailable_B> &B) {
 
-  Base::Matrix::update_horizontally_concatenated_matrix(Y.matrix, A.matrix,
-                                                        B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -747,10 +1006,11 @@ concatenate_horizontally(const Matrix<DefDense, T, M, N> &A,
               ConcatenateSparseAvailableHorizontally<DenseAvailable<M, N>,
                                                      SparseAvailable_B>> {
 
-  return Matrix<DefSparse, T, M, (N + L),
-                ConcatenateSparseAvailableHorizontally<DenseAvailable<M, N>,
-                                                       SparseAvailable_B>>(
-      Base::Matrix::concatenate_horizontally(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, M, (N + L),
+             ConcatenateSparseAvailableHorizontally<DenseAvailable<M, N>,
+                                                    SparseAvailable_B>>>(
+      A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -776,8 +1036,7 @@ inline void update_horizontally_concatenated_matrix(
                                                   DenseAvailable<M, N>>> &Y,
     const Matrix<DefDiag, T, M> &A, const Matrix<DefDense, T, M, N> &B) {
 
-  Base::Matrix::update_horizontally_concatenated_matrix(Y.matrix, A.matrix,
-                                                        B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -804,10 +1063,11 @@ inline auto concatenate_horizontally(const Matrix<DefDiag, T, M> &A,
               ConcatenateSparseAvailableHorizontally<DiagAvailable<M>,
                                                      DenseAvailable<M, N>>> {
 
-  return Matrix<DefSparse, T, M, (M + N),
-                ConcatenateSparseAvailableHorizontally<DiagAvailable<M>,
-                                                       DenseAvailable<M, N>>>(
-      Base::Matrix::concatenate_horizontally(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, M, (M + N),
+             ConcatenateSparseAvailableHorizontally<DiagAvailable<M>,
+                                                    DenseAvailable<M, N>>>>(
+      A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -833,8 +1093,7 @@ inline void update_horizontally_concatenated_matrix(
                                                   DiagAvailable<M>>> &Y,
     const Matrix<DefDiag, T, M> &A, const Matrix<DefDiag, T, M> &B) {
 
-  Base::Matrix::update_horizontally_concatenated_matrix(Y.matrix, A.matrix,
-                                                        B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -859,10 +1118,11 @@ inline auto concatenate_horizontally(const Matrix<DefDiag, T, M> &A,
               ConcatenateSparseAvailableHorizontally<DiagAvailable<M>,
                                                      DiagAvailable<M>>> {
 
-  return Matrix<DefSparse, T, M, (2 * M),
-                ConcatenateSparseAvailableHorizontally<DiagAvailable<M>,
-                                                       DiagAvailable<M>>>(
-      Base::Matrix::concatenate_horizontally(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, M, (2 * M),
+             ConcatenateSparseAvailableHorizontally<DiagAvailable<M>,
+                                                    DiagAvailable<M>>>>(
+      A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -890,8 +1150,7 @@ inline void update_horizontally_concatenated_matrix(
     const Matrix<DefDiag, T, M> &A,
     const Matrix<DefSparse, T, M, N, SparseAvailable_B> &B) {
 
-  Base::Matrix::update_horizontally_concatenated_matrix(Y.matrix, A.matrix,
-                                                        B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -919,10 +1178,11 @@ concatenate_horizontally(const Matrix<DefDiag, T, M> &A,
               ConcatenateSparseAvailableHorizontally<DiagAvailable<M>,
                                                      SparseAvailable_B>> {
 
-  return Matrix<DefSparse, T, M, (M + N),
-                ConcatenateSparseAvailableHorizontally<DiagAvailable<M>,
-                                                       SparseAvailable_B>>(
-      Base::Matrix::concatenate_horizontally(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, M, (M + N),
+             ConcatenateSparseAvailableHorizontally<DiagAvailable<M>,
+                                                    SparseAvailable_B>>>(
+      A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -952,8 +1212,7 @@ inline void update_horizontally_concatenated_matrix(
     const Matrix<DefSparse, T, M, L, SparseAvailable_A> &A,
     const Matrix<DefDense, T, M, N> &B) {
 
-  Base::Matrix::update_horizontally_concatenated_matrix(Y.matrix, A.matrix,
-                                                        B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -983,10 +1242,11 @@ concatenate_horizontally(const Matrix<DefSparse, T, M, L, SparseAvailable_A> &A,
               ConcatenateSparseAvailableHorizontally<SparseAvailable_A,
                                                      DenseAvailable<M, N>>> {
 
-  return Matrix<DefSparse, T, M, (N + L),
-                ConcatenateSparseAvailableHorizontally<SparseAvailable_A,
-                                                       DenseAvailable<M, N>>>(
-      Base::Matrix::concatenate_horizontally(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, M, (N + L),
+             ConcatenateSparseAvailableHorizontally<SparseAvailable_A,
+                                                    DenseAvailable<M, N>>>>(
+      A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -1014,8 +1274,7 @@ inline void update_horizontally_concatenated_matrix(
     const Matrix<DefSparse, T, M, N, SparseAvailable_A> &A,
     const Matrix<DefDiag, T, M> &B) {
 
-  Base::Matrix::update_horizontally_concatenated_matrix(Y.matrix, A.matrix,
-                                                        B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -1043,10 +1302,11 @@ concatenate_horizontally(const Matrix<DefSparse, T, M, N, SparseAvailable_A> &A,
               ConcatenateSparseAvailableHorizontally<SparseAvailable_A,
                                                      DiagAvailable<M>>> {
 
-  return Matrix<DefSparse, T, M, (M + N),
-                ConcatenateSparseAvailableHorizontally<SparseAvailable_A,
-                                                       DiagAvailable<M>>>(
-      Base::Matrix::concatenate_horizontally(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, M, (M + N),
+             ConcatenateSparseAvailableHorizontally<SparseAvailable_A,
+                                                    DiagAvailable<M>>>>(
+      A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -1076,8 +1336,7 @@ inline void update_horizontally_concatenated_matrix(
     const Matrix<DefSparse, T, M, N, SparseAvailable_A> &A,
     const Matrix<DefSparse, T, M, L, SparseAvailable_B> &B) {
 
-  Base::Matrix::update_horizontally_concatenated_matrix(Y.matrix, A.matrix,
-                                                        B.matrix);
+  ConcatenateTraversal::update(Y, A, B, std::integral_constant<bool, false>{});
 }
 
 /**
@@ -1107,10 +1366,11 @@ concatenate_horizontally(const Matrix<DefSparse, T, M, N, SparseAvailable_A> &A,
               ConcatenateSparseAvailableHorizontally<SparseAvailable_A,
                                                      SparseAvailable_B>> {
 
-  return Matrix<DefSparse, T, M, (N + L),
-                ConcatenateSparseAvailableHorizontally<SparseAvailable_A,
-                                                       SparseAvailable_B>>(
-      Base::Matrix::concatenate_horizontally(A.matrix, B.matrix));
+  return ConcatenateTraversal::make<
+      Matrix<DefSparse, T, M, (N + L),
+             ConcatenateSparseAvailableHorizontally<SparseAvailable_A,
+                                                    SparseAvailable_B>>>(
+      A, B, std::integral_constant<bool, false>{});
 }
 
 /* Concatenation Type */
@@ -1158,8 +1418,7 @@ inline void update_block_2x2_concatenated_matrix(
   ConcatenateVertically_Type<B_Type, D_Type> B_v_D =
       concatenate_vertically(B, D);
 
-  Base::Matrix::update_horizontally_concatenated_matrix(Y.matrix, A_v_C.matrix,
-                                                        B_v_D.matrix);
+  update_horizontally_concatenated_matrix(Y, A_v_C, B_v_D);
 }
 
 /**

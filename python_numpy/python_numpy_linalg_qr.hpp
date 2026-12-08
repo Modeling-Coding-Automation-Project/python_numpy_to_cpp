@@ -312,6 +312,131 @@ struct BackwardSubstitution_ColLoop<Upper_Triangular_Matrix_Type,
 };
 
 /**
+ * @brief Selects the coordinate recursion for QR back substitution by default.
+ *
+ * A specialization enables shared traversal when the dimensions, scalar and
+ * upper-triangular CSR layout allow it.
+ *
+ * @tparam R Upper-triangular factor type.
+ * @tparam Out Solution matrix type.
+ * @tparam Enable Enables the specialization for supported storage types.
+ */
+template <typename R, typename Out, typename Enable = void>
+struct UseSharedBackSubstitution : std::false_type {};
+
+/**
+ * @brief Detects large QR solves with a canonical upper-triangular CSR factor.
+ *
+ * Both the column indices and the row offsets must match the upper-triangular
+ * layout, so the first stored entry in each row is its diagonal.
+ *
+ * @tparam T Arithmetic element type.
+ * @tparam N Order of the triangular factor.
+ * @tparam K Number of right-hand sides.
+ * @tparam Indices CSR column index type of the factor.
+ * @tparam Pointers CSR row offset type of the factor.
+ */
+template <typename T, std::size_t N, std::size_t K, typename Indices,
+          typename Pointers>
+struct UseSharedBackSubstitution<
+    Base::Matrix::CompiledSparseMatrix<T, N, N, Indices, Pointers>,
+    Matrix<DefDense, T, N, K>,
+    typename std::enable_if<
+        std::is_arithmetic<T>::value &&
+        Base::Matrix::IndexRange::UseSharedTraversal<N, N, K>::value>::type>
+    : std::integral_constant<
+          bool,
+          std::is_same<Indices,
+                       Base::Matrix::UpperTriangularCSRIndices<N, N>>::value &&
+              std::is_same<Pointers, Base::Matrix::UpperTriangularCSRPointers<
+                                         N, N>>::value> {};
+
+/**
+ * @brief Applies the coordinate-based back substitution to a nonempty solution
+ * matrix.
+ *
+ * Processes right-hand sides from the first column to the last, solving each
+ * column from the bottom row up.
+ *
+ * @tparam R Upper-triangular factor type.
+ * @tparam In Right-hand-side matrix type.
+ * @tparam Out Solution matrix type.
+ * @tparam T Scalar type used for the diagonal divisor.
+ * @param r Upper-triangular factor.
+ * @param input Matrix of right-hand sides.
+ * @param out Destination for the solution columns.
+ * @param division_min Lower bound used to guard division by a small diagonal
+ * entry.
+ */
+template <typename R, typename In, typename Out, typename T>
+inline typename std::enable_if<(Out::ROWS > 0 && Out::COLS > 0)>::type
+substitute(const R &r, const In &input, Out &out, const T &division_min,
+           std::false_type) {
+  BackwardSubstitution_ColLoop<R, In, Out, T, Out::COLS - 1>::compute(
+      r, input, out, division_min);
+}
+
+/**
+ * @brief Terminates back substitution for a matrix with no solution entries.
+ *
+ * An empty row or column extent requires no reads or writes.
+ *
+ * @tparam R Upper-triangular factor type.
+ * @tparam In Right-hand-side matrix type.
+ * @tparam Out Solution matrix type.
+ * @tparam T Scalar type used for the diagonal divisor.
+ */
+template <typename R, typename In, typename Out, typename T>
+inline typename std::enable_if<(Out::ROWS == 0 || Out::COLS == 0)>::type
+substitute(const R &, const In &, Out &, const T &, std::false_type) {}
+
+/**
+ * @brief Performs back substitution using the contiguous entries of each
+ * upper-triangular CSR row.
+ *
+ * For each right-hand side, rows are solved from bottom to top. Off-diagonal
+ * terms use the same right-hand-side width condition and accumulation order as
+ * the coordinate kernel.
+ *
+ * @tparam T Arithmetic element type.
+ * @tparam N Order of the square factor.
+ * @tparam Indices CSR column index type.
+ * @tparam Pointers CSR row offset type.
+ * @tparam In Right-hand-side matrix type.
+ * @tparam K Number of right-hand sides.
+ * @param r Upper-triangular factor.
+ * @param input Matrix of right-hand sides.
+ * @param out Destination for the solution columns.
+ * @param division_min Lower bound used to guard division by a small diagonal
+ * entry.
+ */
+template <typename T, std::size_t N, typename Indices, typename Pointers,
+          typename In, std::size_t K>
+inline void substitute(
+    const Base::Matrix::CompiledSparseMatrix<T, N, N, Indices, Pointers> &r,
+    const In &input, Matrix<DefDense, T, N, K> &out, const T &division_min,
+    std::true_type) {
+  Base::Matrix::IndexRange::apply<K>([&](std::size_t column) {
+    Base::Matrix::IndexRange::apply<N>([&](std::size_t offset) {
+      const std::size_t row = N - 1 - offset;
+      const std::size_t diagonal = Pointers::list[row];
+      T sum = input(row, column);
+      // Match the coordinate kernel's separate row-zero case and RHS-width
+      // guard.
+      if (row == 0 || row + 1 < K) {
+        Base::Matrix::IndexRange::apply_span<N>(
+            1, offset, [&](std::size_t distance) {
+              sum -=
+                  r.values[diagonal + distance] * out(row + distance, column);
+            });
+      }
+      out(row, column) = sum / Base::Utility::avoid_zero_divide(
+                                   r.values[diagonal], division_min);
+    });
+  });
+}
+
+/**
  * @brief Performs backward substitution on an upper triangular matrix.
  *
  * This function performs backward substitution on an upper triangular matrix
@@ -360,10 +485,9 @@ inline void backward_substitution(const Upper_Triangular_Matrix_Type &R,
                     Is_Sparse_Matrix<Matrix_Out_Type>::value,
                 "The output matrix must be either dense or sparse.");
 
-  BackwardSubstitution_ColLoop<
-      Upper_Triangular_Matrix_Type, Matrix_In_Type, Matrix_Out_Type, T,
-      (Matrix_Out_Type::COLS - 1)>::compute(R, matrix_in, matrix_out,
-                                            division_min);
+  substitute(R, matrix_in, matrix_out, division_min,
+             typename UseSharedBackSubstitution<Upper_Triangular_Matrix_Type,
+                                                Matrix_Out_Type>::type{});
 }
 
 } // namespace LinalgQR_Operation
@@ -491,14 +615,12 @@ public:
    *
    * @return A sparse matrix representing the upper triangular part of R.
    */
-  inline auto get_R(void) -> Matrix<
-      DefSparse, T, M, N,
-      CreateSparseAvailableFromIndicesAndPointers<
-          N, R_TriangluarCSRIndices_, R_TriangluarCSRPointers_>> const {
+  inline auto get_R(void)
+      -> Matrix<DefSparse, T, M, N,
+                Base::Matrix::UpperTriangularAvailable<M, N>> const {
 
     return Matrix<DefSparse, T, M, N,
-                  CreateSparseAvailableFromIndicesAndPointers<
-                      N, R_TriangluarCSRIndices_, R_TriangluarCSRPointers_>>(
+                  Base::Matrix::UpperTriangularAvailable<M, N>>(
         this->R_triangular_);
   }
 
@@ -770,14 +892,12 @@ public:
    *
    * @return A sparse matrix representing the upper triangular part of R.
    */
-  inline auto get_R(void) -> Matrix<
-      DefSparse, T, M, N,
-      CreateSparseAvailableFromIndicesAndPointers<
-          N, R_TriangluarCSRIndices_, R_TriangluarCSRPointers_>> const {
+  inline auto get_R(void)
+      -> Matrix<DefSparse, T, M, N,
+                Base::Matrix::UpperTriangularAvailable<M, N>> const {
 
     return Matrix<DefSparse, T, M, N,
-                  CreateSparseAvailableFromIndicesAndPointers<
-                      N, R_TriangluarCSRIndices_, R_TriangluarCSRPointers_>>(
+                  Base::Matrix::UpperTriangularAvailable<M, N>>(
         this->R_triangular_);
   }
 

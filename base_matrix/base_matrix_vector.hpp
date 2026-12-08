@@ -23,9 +23,9 @@
 
 #include "base_math.hpp"
 #include "base_matrix_complex.hpp"
+#include "base_matrix_index_range.hpp"
 
 #include <array>
-#include <cstddef>
 #include <initializer_list>
 #include <utility>
 #include <vector>
@@ -197,6 +197,26 @@ public:
   };
 
   /**
+   * @brief Computes the inner product of two fixed-length vectors.
+   */
+  struct SharedDot {
+    /**
+     * @brief Accumulates pairwise products in increasing index order.
+     *
+     * @tparam U Input element and accumulation type.
+     * @tparam P Number of vector elements.
+     * @param a First input vector.
+     * @param b Second input vector.
+     * @return Inner product converted to the enclosing vector's element type.
+     */
+    template <typename U, std::size_t P>
+    static T compute(const Vector<U, P> &a, const Vector<U, P> &b) {
+      return IndexRange::sum_products<U, P>(
+          [&](std::size_t k) { return a[k] * b[k]; });
+    }
+  };
+
+  /**
    * @brief Computes the dot product of two vectors.
    *
    * This function provides a convenient interface for computing the dot
@@ -210,7 +230,9 @@ public:
    */
   template <typename U, std::size_t P>
   static inline T VECTOR_DOT(const Vector<U, P> &a, const Vector<U, P> &b) {
-    return VectorDotCore<U, P, P - 1>::compute(a, b);
+    using Kernel = IndexRange::SelectTraversal<U, P, 1, 1, SharedDot,
+                                               VectorDotCore<U, P, P - 1>>;
+    return Kernel::compute(a, b);
   }
 
   /**
@@ -368,7 +390,7 @@ public:
   inline Vector<T, N> transpose() const {
     Vector<T, N> result;
 
-    Base::Utility::copy<T, 0, N, 0, N, N>(this->data, result.data);
+    IndexRange::copy_column<T, N>(this->data, result.data);
 
     return result;
   }
@@ -412,6 +434,24 @@ template <typename T, std::size_t N> struct VectorNormalizeCore<T, N, 0> {
 };
 
 /**
+ * @brief Normalizes a vector using a supplied reciprocal norm.
+ */
+struct Shared {
+  /**
+   * @brief Multiplies every component in place by the reciprocal norm.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param vec Vector to scale in place.
+   * @param norm_inv Reciprocal norm used to scale each element.
+   */
+  template <typename T, std::size_t N>
+  static void compute(Vector<T, N> &vec, T norm_inv) {
+    IndexRange::apply<N>([&](std::size_t i) { vec[i] *= norm_inv; });
+  }
+};
+
+/**
  * @brief Computes the normalization of a vector by multiplying each element
  * with the inverse of the norm.
  *
@@ -425,7 +465,9 @@ template <typename T, std::size_t N> struct VectorNormalizeCore<T, N, 0> {
  */
 template <typename T, std::size_t N>
 inline void compute(Vector<T, N> &vec, T norm_inv) {
-  VectorNormalizeCore<T, N, N - 1>::compute(vec, norm_inv);
+  using Kernel = IndexRange::SelectTraversal<T, N, 1, 1, Shared,
+                                             VectorNormalizeCore<T, N, N - 1>>;
+  Kernel::compute(vec, norm_inv);
 }
 
 } // namespace VectorNormalize
@@ -530,6 +572,26 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 };
 
 /**
+ * @brief Adds a scalar to a vector.
+ */
+struct Shared {
+  /**
+   * @brief Adds the scalar to every input element.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param vec Input vector.
+   * @param scalar Scalar operand applied to each element.
+   * @param result Destination for the computed values.
+   */
+  template <typename T, std::size_t N>
+  static void compute(const Vector<T, N> &vec, T scalar, Vector<T, N> &result) {
+    IndexRange::apply<N>(
+        [&](std::size_t i) { result[i] = static_cast<T>(vec[i] + scalar); });
+  }
+};
+
+/**
  * @brief Computes the addition of a scalar to each element of the vector.
  *
  * This function provides a convenient interface for adding a scalar to each
@@ -543,7 +605,9 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
  */
 template <typename T, std::size_t N>
 inline void compute(const Vector<T, N> &vec, T scalar, Vector<T, N> &result) {
-  Core<T, N, N - 1>::compute(vec, scalar, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared, Core<T, N, N - 1>>;
+  Kernel::compute(vec, scalar, result);
 }
 
 } // namespace VectorAddScalar
@@ -652,6 +716,26 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 };
 
 /**
+ * @brief Subtracts a scalar from a vector.
+ */
+struct Shared {
+  /**
+   * @brief Subtracts the same scalar from every input element.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param vec Input vector.
+   * @param scalar Scalar operand applied to each element.
+   * @param result Destination for the computed values.
+   */
+  template <typename T, std::size_t N>
+  static void compute(const Vector<T, N> &vec, T scalar, Vector<T, N> &result) {
+    IndexRange::apply<N>(
+        [&](std::size_t i) { result[i] = static_cast<T>(vec[i] - scalar); });
+  }
+};
+
+/**
  * @brief Computes the subtraction of a scalar from each element of the vector.
  *
  * This function provides a convenient interface for subtracting a scalar from
@@ -666,7 +750,9 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 template <typename T, std::size_t N>
 inline void compute(const Vector<T, N> &vec, const T &scalar,
                     Vector<T, N> &result) {
-  Core<T, N, N - 1>::compute(vec, scalar, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared, Core<T, N, N - 1>>;
+  Kernel::compute(vec, scalar, result);
 }
 
 } // namespace VectorSubScalar
@@ -744,6 +830,26 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 };
 
 /**
+ * @brief Subtracts a vector from a scalar.
+ */
+struct Shared {
+  /**
+   * @brief Subtracts each vector entry from the left-hand scalar.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param scalar Scalar operand applied to each element.
+   * @param vec Input vector.
+   * @param result Destination for the computed values.
+   */
+  template <typename T, std::size_t N>
+  static void compute(T scalar, const Vector<T, N> &vec, Vector<T, N> &result) {
+    IndexRange::apply<N>(
+        [&](std::size_t i) { result[i] = static_cast<T>(scalar - vec[i]); });
+  }
+};
+
+/**
  * @brief Computes the subtraction of a vector from a scalar.
  *
  * This function provides a convenient interface for subtracting a vector from
@@ -759,7 +865,9 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 template <typename T, std::size_t N>
 inline void compute(const T &scalar, const Vector<T, N> &vec,
                     Vector<T, N> &result) {
-  Core<T, N, N - 1>::compute(scalar, vec, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared, Core<T, N, N - 1>>;
+  Kernel::compute(scalar, vec, result);
 }
 
 } // namespace ScalarSubVector
@@ -839,6 +947,27 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 };
 
 /**
+ * @brief Adds two vectors element by element.
+ */
+struct Shared {
+  /**
+   * @brief Writes the sum of corresponding vector elements.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param a First input vector.
+   * @param b Second input vector.
+   * @param result Destination for the computed values.
+   */
+  template <typename T, std::size_t N>
+  static void compute(const Vector<T, N> &a, const Vector<T, N> &b,
+                      Vector<T, N> &result) {
+    IndexRange::apply<N>(
+        [&](std::size_t i) { result[i] = static_cast<T>(a[i] + b[i]); });
+  }
+};
+
+/**
  * @brief Computes the addition of two vectors element-wise.
  *
  * This function provides a convenient interface for adding two vectors using
@@ -853,7 +982,9 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 template <typename T, std::size_t N>
 inline void compute(const Vector<T, N> &a, const Vector<T, N> &b,
                     Vector<T, N> &result) {
-  Core<T, N, N - 1>::compute(a, b, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared, Core<T, N, N - 1>>;
+  Kernel::compute(a, b, result);
 }
 
 } // namespace VectorAddVector
@@ -931,6 +1062,28 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 };
 
 /**
+ * @brief Subtracts two vectors element by element.
+ */
+struct Shared {
+  /**
+   * @brief Subtracts each right-hand vector element from the corresponding
+   * left-hand element.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param a Left input vector.
+   * @param b Right input vector.
+   * @param result Destination for the computed values.
+   */
+  template <typename T, std::size_t N>
+  static void compute(const Vector<T, N> &a, const Vector<T, N> &b,
+                      Vector<T, N> &result) {
+    IndexRange::apply<N>(
+        [&](std::size_t i) { result[i] = static_cast<T>(a[i] - b[i]); });
+  }
+};
+
+/**
  * @brief Computes the subtraction of two vectors element-wise.
  *
  * This function provides a convenient interface for subtracting two vectors
@@ -945,7 +1098,9 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 template <typename T, std::size_t N>
 inline void compute(const Vector<T, N> &a, const Vector<T, N> &b,
                     Vector<T, N> &result) {
-  Core<T, N, N - 1>::compute(a, b, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared, Core<T, N, N - 1>>;
+  Kernel::compute(a, b, result);
 }
 
 } // namespace VectorSubVector
@@ -1021,6 +1176,26 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 };
 
 /**
+ * @brief Scales a vector by a scalar.
+ */
+struct Shared {
+  /**
+   * @brief Multiplies each vector element by the right-hand scalar.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param vec Input vector.
+   * @param scalar Scalar operand applied to each element.
+   * @param result Destination for the computed values.
+   */
+  template <typename T, std::size_t N>
+  static void compute(const Vector<T, N> &vec, T scalar, Vector<T, N> &result) {
+    IndexRange::apply<N>(
+        [&](std::size_t i) { result[i] = static_cast<T>(vec[i] * scalar); });
+  }
+};
+
+/**
  * @brief Computes the multiplication of a vector by a scalar.
  *
  * This function provides a convenient interface for multiplying a vector by a
@@ -1034,7 +1209,9 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
  */
 template <typename T, std::size_t N>
 inline void compute(const Vector<T, N> &vec, T scalar, Vector<T, N> &result) {
-  Core<T, N, N - 1>::compute(vec, scalar, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared, Core<T, N, N - 1>>;
+  Kernel::compute(vec, scalar, result);
 }
 
 } // namespace VectorMultiplyScalar
@@ -1144,6 +1321,27 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 };
 
 /**
+ * @brief Multiplies two vectors element by element.
+ */
+struct Shared {
+  /**
+   * @brief Writes the product of the two input entries at each index.
+   *
+   * @tparam T Type of each vector element.
+   * @tparam N Number of vector elements.
+   * @param a First input vector.
+   * @param b Second input vector.
+   * @param result Destination for the computed values.
+   */
+  template <typename T, std::size_t N>
+  static void compute(const Vector<T, N> &a, const Vector<T, N> &b,
+                      Vector<T, N> &result) {
+    IndexRange::apply<N>(
+        [&](std::size_t i) { result[i] = static_cast<T>(a[i] * b[i]); });
+  }
+};
+
+/**
  * @brief Computes the multiplication of two vectors element-wise.
  *
  * This function provides a convenient interface for multiplying two vectors
@@ -1158,7 +1356,9 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 template <typename T, std::size_t N>
 inline void compute(const Vector<T, N> &a, const Vector<T, N> &b,
                     Vector<T, N> &result) {
-  Core<T, N, N - 1>::compute(a, b, result);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared, Core<T, N, N - 1>>;
+  Kernel::compute(a, b, result);
 }
 
 } // namespace VectorMultiply
@@ -1233,6 +1433,28 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 };
 
 /**
+ * @brief Computes the squared Euclidean norm of a complex vector.
+ */
+struct Shared {
+  /**
+   * @brief Sums the squares of the real and imaginary parts in increasing index
+   * order.
+   *
+   * @tparam T Real component type.
+   * @tparam N Number of vector elements.
+   * @param vec_comp Complex input vector.
+   * @return Sum of squared magnitudes before taking the square root.
+   */
+  template <typename T, std::size_t N>
+  static T compute(const Vector<Complex<T>, N> &vec_comp) {
+    return IndexRange::sum_products<T, N>([&](std::size_t k) {
+      return vec_comp[k].real * vec_comp[k].real +
+             vec_comp[k].imag * vec_comp[k].imag;
+    });
+  }
+};
+
+/**
  * @brief Computes the squared norm of a complex vector.
  *
  * This function provides a convenient interface for computing the squared norm
@@ -1245,7 +1467,9 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
  */
 template <typename T, std::size_t N>
 inline T compute(const Vector<Complex<T>, N> &vec_comp) {
-  return Core<T, N, N - 1>::compute(vec_comp);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared, Core<T, N, N - 1>>;
+  return Kernel::compute(vec_comp);
 }
 
 } // namespace ComplexVectorNorm
@@ -1419,6 +1643,24 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 };
 
 /**
+ * @brief Normalizes a complex vector using a real reciprocal norm.
+ */
+struct Shared {
+  /**
+   * @brief Scales both components of each complex entry in place.
+   *
+   * @tparam T Real component type.
+   * @tparam N Number of vector elements.
+   * @param vec Complex vector to scale.
+   * @param norm_inv Reciprocal norm used to scale each element.
+   */
+  template <typename T, std::size_t N>
+  static void compute(Vector<Complex<T>, N> &vec, T norm_inv) {
+    IndexRange::apply<N>([&](std::size_t i) { vec[i] *= norm_inv; });
+  }
+};
+
+/**
  * @brief Computes the normalization of a complex vector.
  *
  * This function provides a convenient interface for normalizing a complex
@@ -1431,7 +1673,9 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
  */
 template <typename T, std::size_t N>
 inline void compute(Vector<Complex<T>, N> &vec, T norm_inv) {
-  Core<T, N, N - 1>::compute(vec, norm_inv);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared, Core<T, N, N - 1>>;
+  Kernel::compute(vec, norm_inv);
 }
 
 } // namespace ComplexVectorNormalize
@@ -1603,6 +1847,28 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 };
 
 /**
+ * @brief Extracts the real components from a complex sequence.
+ *
+ * @tparam Size Number of elements to copy.
+ */
+template <std::size_t Size> struct Shared {
+  /**
+   * @brief Copies the real part at each input index to the corresponding output
+   * index.
+   *
+   * @tparam Output Type of the writable real sequence.
+   * @tparam Input Type of the complex sequence.
+   * @param To_vector Destination with space for Size values.
+   * @param From_vector Source with Size complex elements.
+   */
+  template <typename Output, typename Input>
+  static void compute(Output &To_vector, const Input &From_vector) {
+    IndexRange::apply<Size>(
+        [&](std::size_t i) { To_vector[i] = From_vector[i].real; });
+  }
+};
+
+/**
  * @brief Computes the real part of a complex vector and stores it in a vector,
  * array, or Vector.
  *
@@ -1618,7 +1884,9 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 template <typename T, std::size_t N>
 inline void compute(std::vector<T> &To_vector,
                     const std::vector<Complex<T>> &From_vector) {
-  Core<T, N, N - 1>::compute(To_vector, From_vector);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared<N>, Core<T, N, N - 1>>;
+  Kernel::compute(To_vector, From_vector);
 }
 
 /**
@@ -1637,7 +1905,9 @@ inline void compute(std::vector<T> &To_vector,
 template <typename T, std::size_t N>
 inline void compute(std::array<T, N> &To_vector,
                     const std::array<Complex<T>, N> &From_vector) {
-  Core<T, N, N - 1>::compute(To_vector, From_vector);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared<N>, Core<T, N, N - 1>>;
+  Kernel::compute(To_vector, From_vector);
 }
 
 /**
@@ -1655,7 +1925,9 @@ inline void compute(std::array<T, N> &To_vector,
 template <typename T, std::size_t N>
 inline void compute(Vector<T, N> &To_vector,
                     const Vector<Complex<T>, N> &From_vector) {
-  Core<T, N, N - 1>::compute(To_vector, From_vector);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared<N>, Core<T, N, N - 1>>;
+  Kernel::compute(To_vector, From_vector);
 }
 
 } // namespace GetRealFromComplexVector
@@ -1768,6 +2040,28 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 };
 
 /**
+ * @brief Extracts the imaginary components from a complex sequence.
+ *
+ * @tparam Size Number of elements to copy.
+ */
+template <std::size_t Size> struct Shared {
+  /**
+   * @brief Copies the imaginary part at each input index to the corresponding
+   * output index.
+   *
+   * @tparam Output Type of the writable real sequence.
+   * @tparam Input Type of the complex sequence.
+   * @param To_vector Destination with space for Size values.
+   * @param From_vector Source with Size complex elements.
+   */
+  template <typename Output, typename Input>
+  static void compute(Output &To_vector, const Input &From_vector) {
+    IndexRange::apply<Size>(
+        [&](std::size_t i) { To_vector[i] = From_vector[i].imag; });
+  }
+};
+
+/**
  * @brief Computes the imaginary part of a complex vector and stores it in a
  * vector, array, or Vector.
  *
@@ -1783,7 +2077,9 @@ template <typename T, std::size_t N> struct Core<T, N, 0> {
 template <typename T, std::size_t N>
 inline void compute(std::vector<T> &To_vector,
                     const std::vector<Complex<T>> &From_vector) {
-  Core<T, N, N - 1>::compute(To_vector, From_vector);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared<N>, Core<T, N, N - 1>>;
+  Kernel::compute(To_vector, From_vector);
 }
 
 /**
@@ -1802,7 +2098,9 @@ inline void compute(std::vector<T> &To_vector,
 template <typename T, std::size_t N>
 inline void compute(std::array<T, N> &To_vector,
                     const std::array<Complex<T>, N> &From_vector) {
-  Core<T, N, N - 1>::compute(To_vector, From_vector);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared<N>, Core<T, N, N - 1>>;
+  Kernel::compute(To_vector, From_vector);
 }
 
 /**
@@ -1821,7 +2119,9 @@ inline void compute(std::array<T, N> &To_vector,
 template <typename T, std::size_t N>
 inline void compute(Vector<T, N> &To_vector,
                     const Vector<Complex<T>, N> &From_vector) {
-  Core<T, N, N - 1>::compute(To_vector, From_vector);
+  using Kernel =
+      IndexRange::SelectTraversal<T, N, 1, 1, Shared<N>, Core<T, N, N - 1>>;
+  Kernel::compute(To_vector, From_vector);
 }
 
 } // namespace GetImagFromComplexVector

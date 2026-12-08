@@ -28,8 +28,6 @@
 
 #include "python_numpy_concatenate.hpp"
 
-#include <initializer_list>
-#include <tuple>
 #include <type_traits>
 
 namespace PythonNumpy {
@@ -175,6 +173,112 @@ inline auto make_SparseMatrixEmpty(void)
   return Matrix<DefSparse, T, M, N, SparseAvailableEmpty<M, N>>();
 }
 
+namespace MatrixFactoryArguments {
+/**
+ * @brief Carries the ordered argument types for factory validation.
+ *
+ * SameTypes compares two instantiations with the element type at opposite ends
+ * of the argument pack.
+ */
+template <typename...> struct Types {};
+
+/**
+ * @brief Tests whether every factory argument has the matrix element type.
+ *
+ * Moving T from the beginning of the type list to the end preserves the list
+ * only when all types are identical.
+ *
+ * @tparam T Required matrix element type.
+ * @tparam Args Argument types to check.
+ */
+template <typename T, typename... Args>
+using SameTypes = std::is_same<Types<T, Args...>, Types<Args..., T>>;
+
+/**
+ * @brief Assigns factory arguments to a dense matrix in row-major order.
+ *
+ * Argument types and available capacity are checked at compile time. The index
+ * pack pairs each value with its destination.
+ *
+ * @tparam T Matrix element type.
+ * @tparam M Number of matrix rows.
+ * @tparam N Number of matrix columns.
+ * @tparam Args Types of the supplied values.
+ * @tparam I Zero-based positions of the values in the argument list.
+ * @param out Matrix receiving the supplied entries.
+ * @param values Values in row-major order.
+ */
+template <typename T, std::size_t M, std::size_t N, typename... Args,
+          std::size_t... I>
+inline void
+assign(Matrix<DefDense, T, M, N> &out,
+       Base::Matrix::TemplatesOperation::SparseDetail::IndexPack<I...>,
+       const Args &...values) {
+  static_assert(N != 0 && M != 0 && (sizeof...(I) - 1) / N < M,
+                "Too many values for the dense matrix.");
+  static_assert(SameTypes<T, Args...>::value,
+                "Arguments must be the same type.");
+  const int ordered[] = {
+      0, (static_cast<void>(out.matrix.data[I % N][I / N] = values), 0)...};
+  static_cast<void>(ordered);
+}
+/**
+ * @brief Assigns factory arguments to a diagonal matrix in diagonal order.
+ *
+ * Argument types and available capacity are checked at compile time. The index
+ * pack pairs each value with its destination.
+ *
+ * @tparam T Destination element type.
+ * @tparam M Order of the diagonal matrix.
+ * @tparam Args Types of the supplied values.
+ * @tparam I Zero-based positions of the values in the argument list.
+ * @param out Matrix receiving the supplied entries.
+ * @param values Values in diagonal order.
+ */
+template <typename T, std::size_t M, typename... Args, std::size_t... I>
+inline void
+assign(Matrix<DefDiag, T, M> &out,
+       Base::Matrix::TemplatesOperation::SparseDetail::IndexPack<I...>,
+       const Args &...values) {
+  static_assert(sizeof...(I) <= M, "Too many values for the diagonal matrix.");
+  static_assert(SameTypes<T, Args...>::value,
+                "Arguments must be the same type.");
+  const int ordered[] = {
+      0, (static_cast<void>(out.matrix.data[I] = values), 0)...};
+  static_cast<void>(ordered);
+}
+/**
+ * @brief Assigns factory arguments to a sparse matrix in CSR storage order.
+ *
+ * Argument types and available capacity are checked at compile time. The index
+ * pack pairs each value with its destination.
+ *
+ * @tparam T Matrix element type.
+ * @tparam M Number of matrix rows.
+ * @tparam N Number of matrix columns.
+ * @tparam Pattern Compile-time sparsity pattern.
+ * @tparam Args Types of the supplied values.
+ * @tparam I Zero-based positions of the values in the argument list.
+ * @param out Matrix receiving the supplied entries.
+ * @param values Values in CSR storage order.
+ */
+template <typename T, std::size_t M, std::size_t N, typename Pattern,
+          typename... Args, std::size_t... I>
+inline void
+assign(Matrix<DefSparse, T, M, N, Pattern> &out,
+       Base::Matrix::TemplatesOperation::SparseDetail::IndexPack<I...>,
+       const Args &...values) {
+  static_assert(sizeof...(I) <=
+                    Matrix<DefSparse, T, M, N, Pattern>::NumberOfValues,
+                "Too many values for the sparse matrix.");
+  static_assert(SameTypes<T, Args...>::value,
+                "Arguments must be the same type.");
+  const int ordered[] = {
+      0, (static_cast<void>(out.matrix.values[I] = values), 0)...};
+  static_cast<void>(ordered);
+}
+} // namespace MatrixFactoryArguments
+
 namespace MakeDenseMatrixOperation {
 
 /**
@@ -242,6 +346,50 @@ inline void assign_values(DenseMatrix_Type &matrix, T value_1, U value_2,
       matrix, value_2, args...);
 }
 
+/**
+ * @brief Initializes a dense matrix from factory arguments recursively.
+ *
+ * Values are assigned in row-major order, starting at the first entry.
+ *
+ * @tparam Target Destination dense matrix type.
+ * @tparam T Type of the first value and required element type.
+ * @tparam Args Types of the remaining arguments.
+ * @param result Matrix receiving the supplied entries.
+ * @param first Value for the first entry.
+ * @param args Values for subsequent entries.
+ */
+template <typename Target, typename T, typename... Args>
+inline typename std::enable_if<!(Base::Matrix::IndexRange::UsePack<T>::value &&
+                                 Base::Matrix::IndexRange::UseSharedTraversal<
+                                     1 + sizeof...(Args)>::value)>::type
+initialize(Target &result, const T &first, const Args &...args) {
+  assign_values<0, 0>(result, first, args...);
+}
+
+/**
+ * @brief Initializes a dense matrix from factory arguments in a single pack
+ * expansion.
+ *
+ * Values are assigned in row-major order, starting at the first entry.
+ *
+ * @tparam Target Destination dense matrix type.
+ * @tparam T Type of the first value and required element type.
+ * @tparam Args Types of the remaining arguments.
+ * @param result Matrix receiving the supplied entries.
+ * @param first Value for the first entry.
+ * @param args Values for subsequent entries.
+ */
+template <typename Target, typename T, typename... Args>
+inline typename std::enable_if<Base::Matrix::IndexRange::UsePack<T>::value &&
+                               Base::Matrix::IndexRange::UseSharedTraversal<
+                                   1 + sizeof...(Args)>::value>::type
+initialize(Target &result, const T &first, const Args &...args) {
+  using Pack =
+      typename Base::Matrix::TemplatesOperation::SparseDetail::MakeIndexPack<
+          1 + sizeof...(Args)>::type;
+  MatrixFactoryArguments::assign(result, Pack{}, first, args...);
+}
+
 } // namespace MakeDenseMatrixOperation
 
 /**
@@ -265,10 +413,111 @@ inline auto make_DenseMatrix(T value_1, Args... args)
 
   Matrix<DefDense, T, M, N> result;
 
-  MakeDenseMatrixOperation::assign_values<0, 0>(result, value_1, args...);
+  MakeDenseMatrixOperation::initialize(result, value_1, args...);
 
   return result;
 }
+
+namespace FromMatrixStorage {
+/**
+ * @brief Adapts a row-major matrix source to dense matrix storage.
+ *
+ * Copies preserve the source row and column coordinates.
+ */
+struct RowMatrix {
+  /**
+   * @brief Copies the row-major matrix source into the destination.
+   *
+   * Reads src[row][column] and writes the corresponding logical matrix entry.
+   *
+   * @tparam Storage Two-dimensional indexable source container.
+   * @tparam T Matrix element type.
+   * @tparam M Number of matrix rows.
+   * @tparam N Number of matrix columns.
+   * @param src Source container.
+   * @param dest Dense matrix receiving the copied entries.
+   */
+  template <typename Storage, typename T, std::size_t M, std::size_t N>
+  static void compute(const Storage &src, Matrix<DefDense, T, M, N> &dest) {
+    Base::Matrix::IndexRange::apply_matrix_reverse<M, N>(
+        [&](std::size_t i, std::size_t j) {
+          dest.matrix.data[j][i] = src[i][j];
+        });
+  }
+};
+/**
+ * @brief Adapts a column-major matrix source to dense matrix storage.
+ *
+ * Copies preserve the source row and column coordinates.
+ */
+struct ColumnMatrix {
+  /**
+   * @brief Copies the column-major matrix source into the destination.
+   *
+   * Reads src[column][row] using the same layout as the destination.
+   *
+   * @tparam Storage Two-dimensional indexable source container.
+   * @tparam T Matrix element type.
+   * @tparam M Number of matrix rows.
+   * @tparam N Number of matrix columns.
+   * @param src Source container.
+   * @param dest Dense matrix receiving the copied entries.
+   */
+  template <typename Storage, typename T, std::size_t M, std::size_t N>
+  static void compute(const Storage &src, Matrix<DefDense, T, M, N> &dest) {
+    Base::Matrix::IndexRange::apply_matrix_reverse<N, M>(
+        [&](std::size_t j, std::size_t i) {
+          dest.matrix.data[j][i] = src[j][i];
+        });
+  }
+};
+/**
+ * @brief Adapts a flat source container to a dense row vector.
+ *
+ * The destination has one row.
+ */
+struct RowVector {
+  /**
+   * @brief Copies the source elements into a row vector.
+   *
+   * Source element i becomes entry (0, i).
+   *
+   * @tparam Storage Indexable source container.
+   * @tparam T Destination element type.
+   * @tparam M Number of vector elements.
+   * @param src Source container.
+   * @param dest Dense matrix receiving the copied entries.
+   */
+  template <typename Storage, typename T, std::size_t M>
+  static void compute(const Storage &src, Matrix<DefDense, T, 1, M> &dest) {
+    Base::Matrix::IndexRange::apply<M>(
+        [&](std::size_t i) { dest.matrix.data[i][0] = src[i]; });
+  }
+};
+/**
+ * @brief Adapts a flat source container to a dense column vector.
+ *
+ * The destination has one column.
+ */
+struct ColumnVector {
+  /**
+   * @brief Copies the source elements into a column vector.
+   *
+   * Source element i becomes entry (i, 0).
+   *
+   * @tparam Storage Indexable source container.
+   * @tparam T Destination element type.
+   * @tparam M Number of vector elements.
+   * @param src Source container.
+   * @param dest Dense matrix receiving the copied entries.
+   */
+  template <typename Storage, typename T, std::size_t M>
+  static void compute(const Storage &src, Matrix<DefDense, T, M, 1> &dest) {
+    Base::Matrix::IndexRange::apply<M>(
+        [&](std::size_t i) { dest.matrix.data[0][i] = src[i]; });
+  }
+};
+} // namespace FromMatrixStorage
 
 namespace MakeDenseMatrixFromRowMajorArray {
 
@@ -378,7 +627,9 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
 template <typename T, std::size_t M, std::size_t N>
 inline void compute(const std::array<std::array<T, N>, M> &row_major,
                     Matrix<DefDense, T, M, N> &result) {
-  Column<T, M, N, M - 1>::compute(row_major, result);
+  using Kernel = Base::Matrix::IndexRange::SelectTraversal<
+      T, M, N, 1, FromMatrixStorage::RowMatrix, Column<T, M, N, M - 1>>;
+  Kernel::compute(row_major, result);
 }
 
 } // namespace MakeDenseMatrixFromRowMajorArray
@@ -491,7 +742,9 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
 template <typename T, std::size_t M, std::size_t N>
 inline void compute(const std::vector<std::vector<T>> &row_major,
                     Matrix<DefDense, T, M, N> &result) {
-  Column<T, M, N, M - 1>::compute(row_major, result);
+  using Kernel = Base::Matrix::IndexRange::SelectTraversal<
+      T, M, N, 1, FromMatrixStorage::RowMatrix, Column<T, M, N, M - 1>>;
+  Kernel::compute(row_major, result);
 }
 
 } // namespace MakeDenseMatrixFromRowMajorVector
@@ -570,7 +823,9 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
 template <typename T, std::size_t M>
 inline void compute(const std::array<T, M> &row_major,
                     Matrix<DefDense, T, 1, M> &result) {
-  Core<T, M, M - 1>::compute(row_major, result);
+  using Kernel = Base::Matrix::IndexRange::SelectTraversal<
+      T, M, 1, 1, FromMatrixStorage::RowVector, Core<T, M, M - 1>>;
+  Kernel::compute(row_major, result);
 }
 
 } // namespace MakeDenseMatrixFromRowMajorArray1D
@@ -649,7 +904,9 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
 template <typename T, std::size_t M>
 inline void compute(const std::vector<T> &row_major,
                     Matrix<DefDense, T, 1, M> &result) {
-  Core<T, M, M - 1>::compute(row_major, result);
+  using Kernel = Base::Matrix::IndexRange::SelectTraversal<
+      T, M, 1, 1, FromMatrixStorage::RowVector, Core<T, M, M - 1>>;
+  Kernel::compute(row_major, result);
 }
 
 } // namespace MakeDenseMatrixFromRowMajorVector1D
@@ -728,7 +985,9 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
 template <typename T, std::size_t M>
 inline void compute(const std::array<T, M> &col_major,
                     Matrix<DefDense, T, M, 1> &result) {
-  Core<T, M, M - 1>::compute(col_major, result);
+  using Kernel = Base::Matrix::IndexRange::SelectTraversal<
+      T, M, 1, 1, FromMatrixStorage::ColumnVector, Core<T, M, M - 1>>;
+  Kernel::compute(col_major, result);
 }
 
 } // namespace MakeDenseMatrixFromColMajorArray1D
@@ -807,7 +1066,9 @@ template <typename T, std::size_t M> struct Core<T, M, 0> {
 template <typename T, std::size_t M>
 inline void compute(const std::vector<T> &col_major,
                     Matrix<DefDense, T, M, 1> &result) {
-  Core<T, M, M - 1>::compute(col_major, result);
+  using Kernel = Base::Matrix::IndexRange::SelectTraversal<
+      T, M, 1, 1, FromMatrixStorage::ColumnVector, Core<T, M, M - 1>>;
+  Kernel::compute(col_major, result);
 }
 
 } // namespace MakeDenseMatrixFromColMajorVector1D
@@ -966,7 +1227,9 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
 template <typename T, std::size_t M, std::size_t N>
 inline void compute(const std::array<std::array<T, M>, N> &col_major,
                     Matrix<DefDense, T, M, N> &result) {
-  Column<T, M, N, N - 1>::compute(col_major, result);
+  using Kernel = Base::Matrix::IndexRange::SelectTraversal<
+      T, M, N, 1, FromMatrixStorage::ColumnMatrix, Column<T, M, N, N - 1>>;
+  Kernel::compute(col_major, result);
 }
 
 } // namespace MakeDenseMatrixFromColMajorArray
@@ -1079,7 +1342,9 @@ template <typename T, std::size_t M, std::size_t N> struct Column<T, M, N, 0> {
 template <typename T, std::size_t M, std::size_t N>
 inline void compute(const std::vector<std::vector<T>> &col_major,
                     Matrix<DefDense, T, M, N> &result) {
-  Column<T, M, N, N - 1>::compute(col_major, result);
+  using Kernel = Base::Matrix::IndexRange::SelectTraversal<
+      T, M, N, 1, FromMatrixStorage::ColumnMatrix, Column<T, M, N, N - 1>>;
+  Kernel::compute(col_major, result);
 }
 
 } // namespace MakeDenseMatrixFromColMajorVector
@@ -1183,6 +1448,50 @@ inline void assign_values(DiagMatrix_Type &matrix, T value_1, U value_2,
   assign_values<IndexCount + 1>(matrix, value_2, args...);
 }
 
+/**
+ * @brief Initializes a diagonal matrix from factory arguments recursively.
+ *
+ * Values are assigned in diagonal order, starting at the first entry.
+ *
+ * @tparam Target Destination diagonal matrix type.
+ * @tparam T Type of the first value and required element type.
+ * @tparam Args Types of the remaining arguments.
+ * @param result Matrix receiving the supplied entries.
+ * @param first Value for the first entry.
+ * @param args Values for subsequent entries.
+ */
+template <typename Target, typename T, typename... Args>
+inline typename std::enable_if<!(Base::Matrix::IndexRange::UsePack<T>::value &&
+                                 Base::Matrix::IndexRange::UseSharedTraversal<
+                                     1 + sizeof...(Args)>::value)>::type
+initialize(Target &result, const T &first, const Args &...args) {
+  assign_values<0>(result, first, args...);
+}
+
+/**
+ * @brief Initializes a diagonal matrix from factory arguments in a single pack
+ * expansion.
+ *
+ * Values are assigned in diagonal order, starting at the first entry.
+ *
+ * @tparam Target Destination diagonal matrix type.
+ * @tparam T Type of the first value and required element type.
+ * @tparam Args Types of the remaining arguments.
+ * @param result Matrix receiving the supplied entries.
+ * @param first Value for the first entry.
+ * @param args Values for subsequent entries.
+ */
+template <typename Target, typename T, typename... Args>
+inline typename std::enable_if<Base::Matrix::IndexRange::UsePack<T>::value &&
+                               Base::Matrix::IndexRange::UseSharedTraversal<
+                                   1 + sizeof...(Args)>::value>::type
+initialize(Target &result, const T &first, const Args &...args) {
+  using Pack =
+      typename Base::Matrix::TemplatesOperation::SparseDetail::MakeIndexPack<
+          1 + sizeof...(Args)>::type;
+  MatrixFactoryArguments::assign(result, Pack{}, first, args...);
+}
+
 } // namespace MakeDiagMatrixOperation
 
 /**
@@ -1204,7 +1513,7 @@ inline auto make_DiagMatrix(T value_1, Args... args) -> Matrix<DefDiag, T, M> {
 
   Matrix<DefDiag, T, M> result;
 
-  MakeDiagMatrixOperation::assign_values<0>(result, value_1, args...);
+  MakeDiagMatrixOperation::initialize(result, value_1, args...);
 
   return result;
 }
@@ -1336,6 +1645,50 @@ inline void assign_values(SparseMatrix_Type &matrix, T value_1, U value_2,
   assign_values<IndexCount + 1>(matrix, value_2, args...);
 }
 
+/**
+ * @brief Initializes a sparse matrix from factory arguments recursively.
+ *
+ * Values are assigned in CSR storage order, starting at the first entry.
+ *
+ * @tparam Target Destination sparse matrix type.
+ * @tparam T Type of the first value and required element type.
+ * @tparam Args Types of the remaining arguments.
+ * @param result Matrix receiving the supplied entries.
+ * @param first Value for the first entry.
+ * @param args Values for subsequent entries.
+ */
+template <typename Target, typename T, typename... Args>
+inline typename std::enable_if<!(Base::Matrix::IndexRange::UsePack<T>::value &&
+                                 Base::Matrix::IndexRange::UseSharedTraversal<
+                                     1 + sizeof...(Args)>::value)>::type
+initialize(Target &result, const T &first, const Args &...args) {
+  assign_values<0>(result, first, args...);
+}
+
+/**
+ * @brief Initializes a sparse matrix from factory arguments in a single pack
+ * expansion.
+ *
+ * Values are assigned in CSR storage order, starting at the first entry.
+ *
+ * @tparam Target Destination sparse matrix type.
+ * @tparam T Type of the first value and required element type.
+ * @tparam Args Types of the remaining arguments.
+ * @param result Matrix receiving the supplied entries.
+ * @param first Value for the first entry.
+ * @param args Values for subsequent entries.
+ */
+template <typename Target, typename T, typename... Args>
+inline typename std::enable_if<Base::Matrix::IndexRange::UsePack<T>::value &&
+                               Base::Matrix::IndexRange::UseSharedTraversal<
+                                   1 + sizeof...(Args)>::value>::type
+initialize(Target &result, const T &first, const Args &...args) {
+  using Pack =
+      typename Base::Matrix::TemplatesOperation::SparseDetail::MakeIndexPack<
+          1 + sizeof...(Args)>::type;
+  MatrixFactoryArguments::assign(result, Pack{}, first, args...);
+}
+
 } // namespace MakeSparseMatrixOperation
 
 /**
@@ -1362,7 +1715,7 @@ inline auto make_SparseMatrix(T value_1, Args... args)
          SparseAvailable::row_size, SparseAvailable>
       result;
 
-  MakeSparseMatrixOperation::assign_values<0>(result, value_1, args...);
+  MakeSparseMatrixOperation::initialize(result, value_1, args...);
 
   return result;
 }

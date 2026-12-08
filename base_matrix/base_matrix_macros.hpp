@@ -1,9 +1,9 @@
 #ifndef BASE_MATRIX_MACROS_HPP_
 #define BASE_MATRIX_MACROS_HPP_
 
-/* Use the original recursive templates for Dense, Diag and Sparse operations
-   and diagonal sparsity masks. The for-loop option takes priority in
-   arithmetic. */
+/* Use the original recursive structs for matrix operations and sparsity
+   patterns, including NumPy functions. Where an arithmetic operation also
+   provides a for-loop implementation, the for-loop option takes priority. */
 // #define BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 
 /* Uncomment if you want to use std::vector */

@@ -107,8 +107,99 @@ inline auto abs(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
   return result;
 }
 
+namespace AugmentedMath {
+
+/**
+ * @brief Starts a blockwise operation at the last element of a nonempty tuple.
+ *
+ * @tparam Core Operation indexed by tuple type and the last block to process.
+ * @tparam Tuple Tuple of matrix blocks in the augmented matrix.
+ */
+template <template <typename, std::size_t> class Core, typename Tuple>
+struct AllBlocks : Core<Tuple, std::tuple_size<Tuple>::value - 1> {};
+
+/**
+ * @brief Terminates a blockwise operation on an empty tuple.
+ *
+ * @tparam Core Operation indexed by tuple type and the last block to process.
+ */
+template <template <typename, std::size_t> class Core>
+struct AllBlocks<Core, std::tuple<>> {
+  /**
+   * @brief Completes the operation without accessing any tuple element.
+   *
+   * @tparam Args Argument types accepted by the corresponding nonempty
+   *     operation.
+   */
+  template <typename... Args> static void compute(Args &...) {}
+};
+
+#ifndef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
+
+/**
+ * @brief Applies an operation to matching input blocks and stores one result.
+ *
+ * @tparam I Zero-based index shared by all tuples.
+ * @tparam Tuple Destination tuple of matrix blocks.
+ * @tparam Operation Callable on the underlying matrices of corresponding input
+ *     blocks.
+ * @tparam Inputs Source tuple types, each containing a block at the selected
+ *     indices.
+ * @param[out] out Tuple receiving the transformed blocks.
+ * @param op Operation to apply to the underlying matrices.
+ * @param inputs Source tuples whose block layouts match the destination.
+ */
+template <std::size_t I, typename Tuple, typename Operation, typename... Inputs>
+inline void transform_block(Tuple &out, const Operation &op,
+                            const Inputs &...inputs) {
+  std::get<I>(out).matrix = op(std::get<I>(inputs).matrix...);
+}
+
+/**
+ * @brief Transforms tuple blocks from the highest selected index down to zero.
+ *
+ * The initializer list sequences writes in the same order as the recursive
+ * tuple operation. An empty pack performs no writes.
+ *
+ * @tparam I Index pack spanning zero through the number of selected blocks
+ *     minus one.
+ * @tparam Tuple Destination tuple of matrix blocks.
+ * @tparam Operation Callable on the underlying matrices of corresponding input
+ *     blocks.
+ * @tparam Inputs Source tuple types, each containing a block at the selected
+ *     indices.
+ * @param[out] out Tuple receiving the transformed blocks.
+ * @param op Operation to apply to the underlying matrices.
+ * @param inputs Source tuples whose block layouts match the destination.
+ */
+template <std::size_t... I, typename Tuple, typename Operation,
+          typename... Inputs>
+inline void
+transform(Base::Matrix::TemplatesOperation::SparseDetail::IndexPack<I...>,
+          Tuple &out, const Operation &op, const Inputs &...inputs) {
+  const int ordered[] = {
+      0, (transform_block<sizeof...(I) - 1 - I>(out, op, inputs...), 0)...};
+  static_cast<void>(ordered);
+  static_cast<void>(out);
+  static_cast<void>(op);
+}
+
+/**
+ * @brief Builds the compile-time index pack for a tuple block operation.
+ *
+ * @tparam Count Number of blocks to process.
+ */
+template <std::size_t Count>
+using BlockIndices =
+    typename Base::Matrix::TemplatesOperation::SparseDetail::MakeIndexPack<
+        Count>::type;
+#endif
+
+} // namespace AugmentedMath
+
 namespace AbsAugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 /**
  * @brief Helper struct to apply abs to each element of a std::tuple
  * using template metaprogramming.
@@ -149,6 +240,47 @@ template <typename Tuple_Type> struct ApplyAbsTupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::abs(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::abs to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the absolute value for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Matrix block supplying the input values.
+   * @return A block of the same matrix type containing the absolute values.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::abs(input);
+  }
+};
+
+/**
+ * @brief Applies abs to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyAbsTupleCore {
+  /**
+   * @brief Writes the absolute value results for blocks Index through zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the abs results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply abs to all elements of a tuple.
@@ -159,8 +291,8 @@ template <typename Tuple_Type> struct ApplyAbsTupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplyAbsTupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                    1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplyAbsTupleCore, Tuple_Type>::compute(input,
+                                                                   output);
 }
 
 } // namespace AbsAugmentedMatrixAction
@@ -289,6 +421,7 @@ inline auto fmod(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix,
 
 namespace FmodAugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplyFmodTupleCore {
   /**
    * @brief Recursively applies fmod to tuple elements.
@@ -321,11 +454,64 @@ template <typename Tuple_Type> struct ApplyFmodTupleCore<Tuple_Type, 0> {
         Base::Matrix::fmod(std::get<0>(input).matrix, y);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::fmod to the blockwise tuple transform.
+ *
+ * The adapter holds a reference to the divisor for the duration of the
+ * transform.
+ *
+ * @tparam T Type of the scalar divisor shared by all blocks.
+ */
+template <typename T> struct Operation {
+  const T &value;
+  /**
+   * @brief Computes the floating-point remainder for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Matrix block supplying the input values.
+   * @return A block of the same matrix type containing the remainders after
+   *     division by the stored divisor.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::fmod(input, value);
+  }
+};
+
+/**
+ * @brief Applies fmod to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero with the same
+ * divisor.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyFmodTupleCore {
+  /**
+   * @brief Writes the floating-point remainder results for blocks Index
+   * through zero.
+   *
+   * @tparam T Type of the scalar divisor.
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the fmod results at the corresponding
+   *     block indices.
+   * @param y Scalar divisor applied to every selected block.
+   */
+  template <typename T>
+  static void compute(const Tuple_Type &input, Tuple_Type &output, const T &y) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation<T>{y}, input);
+  }
+};
+#endif
 
 template <typename Tuple_Type, typename T>
 inline void compute(const Tuple_Type &input, Tuple_Type &output, const T &y) {
-  ApplyFmodTupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                     1>::compute(input, output, y);
+  AugmentedMath::AllBlocks<ApplyFmodTupleCore, Tuple_Type>::compute(input,
+                                                                    output, y);
 }
 
 } // namespace FmodAugmentedMatrixAction
@@ -449,6 +635,7 @@ inline auto sqrt(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
 namespace SqrtAugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplySqrtTupleCore {
   /**
    * @brief Recursively applies sqrt to tuple elements.
@@ -474,6 +661,47 @@ template <typename Tuple_Type> struct ApplySqrtTupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::sqrt(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::sqrt to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the square root for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Matrix block supplying the input values.
+   * @return A block of the same matrix type containing the square roots.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::sqrt(input);
+  }
+};
+
+/**
+ * @brief Applies sqrt to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplySqrtTupleCore {
+  /**
+   * @brief Writes the square root results for blocks Index through zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the sqrt results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply sqrt to all elements of a tuple.
@@ -484,8 +712,8 @@ template <typename Tuple_Type> struct ApplySqrtTupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplySqrtTupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                     1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplySqrtTupleCore, Tuple_Type>::compute(input,
+                                                                    output);
 }
 
 } // namespace SqrtAugmentedMatrixAction
@@ -605,6 +833,7 @@ inline auto exp(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
 namespace ExpAugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplyExpTupleCore {
   /**
    * @brief Recursively applies exp to tuple elements.
@@ -630,6 +859,49 @@ template <typename Tuple_Type> struct ApplyExpTupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::exp(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::exp to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the natural exponential for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Matrix block supplying the input values.
+   * @return A block of the same matrix type containing the base-e
+   *     exponentials.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::exp(input);
+  }
+};
+
+/**
+ * @brief Applies exp to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyExpTupleCore {
+  /**
+   * @brief Writes the natural exponential results for blocks Index through
+   * zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the exp results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply exp to all elements of a tuple.
@@ -640,8 +912,8 @@ template <typename Tuple_Type> struct ApplyExpTupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplyExpTupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                    1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplyExpTupleCore, Tuple_Type>::compute(input,
+                                                                   output);
 }
 
 } // namespace ExpAugmentedMatrixAction
@@ -760,6 +1032,7 @@ inline auto exp2(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
 namespace Exp2AugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplyExp2TupleCore {
   /**
    * @brief Recursively applies exp2 to tuple elements.
@@ -785,6 +1058,49 @@ template <typename Tuple_Type> struct ApplyExp2TupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::exp2(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::exp2 to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the base-two exponential for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Matrix block supplying the input values.
+   * @return A block of the same matrix type containing the base-two
+   *     exponentials.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::exp2(input);
+  }
+};
+
+/**
+ * @brief Applies exp2 to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyExp2TupleCore {
+  /**
+   * @brief Writes the base-two exponential results for blocks Index through
+   * zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the exp2 results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply exp2 to all elements of a tuple.
@@ -795,8 +1111,8 @@ template <typename Tuple_Type> struct ApplyExp2TupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplyExp2TupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                     1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplyExp2TupleCore, Tuple_Type>::compute(input,
+                                                                    output);
 }
 
 } // namespace Exp2AugmentedMatrixAction
@@ -916,6 +1232,7 @@ inline auto log(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
 namespace LogAugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplyLogTupleCore {
   /**
    * @brief Recursively applies log to tuple elements.
@@ -941,6 +1258,47 @@ template <typename Tuple_Type> struct ApplyLogTupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::log(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::log to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the natural logarithm for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Matrix block supplying the input values.
+   * @return A block of the same matrix type containing the natural logarithms.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::log(input);
+  }
+};
+
+/**
+ * @brief Applies log to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyLogTupleCore {
+  /**
+   * @brief Writes the natural logarithm results for blocks Index through zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the log results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply log to all elements of a tuple.
@@ -951,8 +1309,8 @@ template <typename Tuple_Type> struct ApplyLogTupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplyLogTupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                    1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplyLogTupleCore, Tuple_Type>::compute(input,
+                                                                   output);
 }
 
 } // namespace LogAugmentedMatrixAction
@@ -1072,6 +1430,7 @@ inline auto log2(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
 namespace Log2AugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplyLog2TupleCore {
   /**
    * @brief Recursively applies log2 to tuple elements.
@@ -1097,6 +1456,49 @@ template <typename Tuple_Type> struct ApplyLog2TupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::log2(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::log2 to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the base-two logarithm for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Matrix block supplying the input values.
+   * @return A block of the same matrix type containing the base-two
+   *     logarithms.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::log2(input);
+  }
+};
+
+/**
+ * @brief Applies log2 to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyLog2TupleCore {
+  /**
+   * @brief Writes the base-two logarithm results for blocks Index through
+   * zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the log2 results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply log2 to all elements of a tuple.
@@ -1107,8 +1509,8 @@ template <typename Tuple_Type> struct ApplyLog2TupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplyLog2TupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                     1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplyLog2TupleCore, Tuple_Type>::compute(input,
+                                                                    output);
 }
 
 } // namespace Log2AugmentedMatrixAction
@@ -1229,6 +1631,7 @@ inline auto log10(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
 namespace Log10AugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplyLog10TupleCore {
   /**
    * @brief Recursively applies log10 to tuple elements.
@@ -1254,6 +1657,49 @@ template <typename Tuple_Type> struct ApplyLog10TupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::log10(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::log10 to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the base-ten logarithm for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Matrix block supplying the input values.
+   * @return A block of the same matrix type containing the base-ten
+   *     logarithms.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::log10(input);
+  }
+};
+
+/**
+ * @brief Applies log10 to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyLog10TupleCore {
+  /**
+   * @brief Writes the base-ten logarithm results for blocks Index through
+   * zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the log10 results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply log10 to all elements of a tuple.
@@ -1264,8 +1710,8 @@ template <typename Tuple_Type> struct ApplyLog10TupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplyLog10TupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                      1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplyLog10TupleCore, Tuple_Type>::compute(input,
+                                                                     output);
 }
 
 } // namespace Log10AugmentedMatrixAction
@@ -1389,6 +1835,7 @@ inline auto pow(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix,
 
 namespace PowAugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplyPowTupleCore {
   /**
    * @brief Recursively applies pow to tuple elements.
@@ -1419,6 +1866,58 @@ template <typename Tuple_Type> struct ApplyPowTupleCore<Tuple_Type, 0> {
         Base::Matrix::pow(std::get<0>(input).matrix, y);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::pow to the blockwise tuple transform.
+ *
+ * The adapter holds a reference to the exponent for the duration of the
+ * transform.
+ *
+ * @tparam T Type of the scalar exponent shared by all blocks.
+ */
+template <typename T> struct Operation {
+  const T &value;
+  /**
+   * @brief Computes the power for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Matrix block supplying the input values.
+   * @return A block of the same matrix type containing the values raised to
+   *     the stored exponent.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::pow(input, value);
+  }
+};
+
+/**
+ * @brief Applies pow to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero with the same
+ * exponent.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyPowTupleCore {
+  /**
+   * @brief Writes the power results for blocks Index through zero.
+   *
+   * @tparam T Type of the scalar exponent.
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the pow results at the corresponding
+   *     block indices.
+   * @param y Scalar exponent applied to every selected block.
+   */
+  template <typename T>
+  static void compute(const Tuple_Type &input, Tuple_Type &output, const T &y) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation<T>{y}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply pow to all elements of a tuple.
@@ -1431,8 +1930,8 @@ template <typename Tuple_Type> struct ApplyPowTupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type, typename T>
 inline void compute(const Tuple_Type &input, Tuple_Type &output, const T &y) {
-  ApplyPowTupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                    1>::compute(input, output, y);
+  AugmentedMath::AllBlocks<ApplyPowTupleCore, Tuple_Type>::compute(input,
+                                                                   output, y);
 }
 
 } // namespace PowAugmentedMatrixAction
@@ -1553,6 +2052,7 @@ inline auto sin(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
 namespace SinAugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplySinTupleCore {
   /**
    * @brief Recursively applies sin to tuple elements.
@@ -1578,6 +2078,48 @@ template <typename Tuple_Type> struct ApplySinTupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::sin(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::sin to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the sine for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Block of angles in radians.
+   * @return A block of the same matrix type containing the sines of the input
+   *     angles.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::sin(input);
+  }
+};
+
+/**
+ * @brief Applies sin to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplySinTupleCore {
+  /**
+   * @brief Writes the sine results for blocks Index through zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the sin results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply sin to all elements of a tuple.
@@ -1588,8 +2130,8 @@ template <typename Tuple_Type> struct ApplySinTupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplySinTupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                    1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplySinTupleCore, Tuple_Type>::compute(input,
+                                                                   output);
 }
 
 } // namespace SinAugmentedMatrixAction
@@ -1708,6 +2250,7 @@ inline auto cos(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
 namespace CosAugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplyCosTupleCore {
   /**
    * @brief Recursively applies cos to tuple elements.
@@ -1733,6 +2276,48 @@ template <typename Tuple_Type> struct ApplyCosTupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::cos(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::cos to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the cosine for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Block of angles in radians.
+   * @return A block of the same matrix type containing the cosines of the
+   *     input angles.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::cos(input);
+  }
+};
+
+/**
+ * @brief Applies cos to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyCosTupleCore {
+  /**
+   * @brief Writes the cosine results for blocks Index through zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the cos results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply cos to all elements of a tuple.
@@ -1743,8 +2328,8 @@ template <typename Tuple_Type> struct ApplyCosTupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplyCosTupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                    1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplyCosTupleCore, Tuple_Type>::compute(input,
+                                                                   output);
 }
 
 } // namespace CosAugmentedMatrixAction
@@ -1863,6 +2448,7 @@ inline auto tan(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
 namespace TanAugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplyTanTupleCore {
   /**
    * @brief Recursively applies tan to tuple elements.
@@ -1888,6 +2474,48 @@ template <typename Tuple_Type> struct ApplyTanTupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::tan(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::tan to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the tangent for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Block of angles in radians.
+   * @return A block of the same matrix type containing the tangents of the
+   *     input angles.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::tan(input);
+  }
+};
+
+/**
+ * @brief Applies tan to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyTanTupleCore {
+  /**
+   * @brief Writes the tangent results for blocks Index through zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the tan results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply tan to all elements of a tuple.
@@ -1898,8 +2526,8 @@ template <typename Tuple_Type> struct ApplyTanTupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplyTanTupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                    1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplyTanTupleCore, Tuple_Type>::compute(input,
+                                                                   output);
 }
 
 } // namespace TanAugmentedMatrixAction
@@ -2018,6 +2646,7 @@ inline auto asin(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
 namespace AsinAugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplyAsinTupleCore {
   /**
    * @brief Recursively applies asin to tuple elements.
@@ -2043,6 +2672,48 @@ template <typename Tuple_Type> struct ApplyAsinTupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::asin(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::asin to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the inverse sine for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Matrix block supplying the input values.
+   * @return A block of the same matrix type containing the inverse sines in
+   *     radians.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::asin(input);
+  }
+};
+
+/**
+ * @brief Applies asin to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyAsinTupleCore {
+  /**
+   * @brief Writes the inverse sine results for blocks Index through zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the asin results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply asin to all elements of a tuple.
@@ -2053,8 +2724,8 @@ template <typename Tuple_Type> struct ApplyAsinTupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplyAsinTupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                     1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplyAsinTupleCore, Tuple_Type>::compute(input,
+                                                                    output);
 }
 
 } // namespace AsinAugmentedMatrixAction
@@ -2173,6 +2844,7 @@ inline auto acos(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
 namespace AcosAugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplyAcosTupleCore {
   /**
    * @brief Recursively applies acos to tuple elements.
@@ -2198,6 +2870,48 @@ template <typename Tuple_Type> struct ApplyAcosTupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::acos(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::acos to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the inverse cosine for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Matrix block supplying the input values.
+   * @return A block of the same matrix type containing the inverse cosines in
+   *     radians.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::acos(input);
+  }
+};
+
+/**
+ * @brief Applies acos to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyAcosTupleCore {
+  /**
+   * @brief Writes the inverse cosine results for blocks Index through zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the acos results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply acos to all elements of a tuple.
@@ -2208,8 +2922,8 @@ template <typename Tuple_Type> struct ApplyAcosTupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplyAcosTupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                     1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplyAcosTupleCore, Tuple_Type>::compute(input,
+                                                                    output);
 }
 
 } // namespace AcosAugmentedMatrixAction
@@ -2329,6 +3043,7 @@ inline auto atan(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
 namespace AtanAugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplyAtanTupleCore {
   /**
    * @brief Recursively applies atan to tuple elements.
@@ -2354,6 +3069,48 @@ template <typename Tuple_Type> struct ApplyAtanTupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::atan(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::atan to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the inverse tangent for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Matrix block supplying the input values.
+   * @return A block of the same matrix type containing the inverse tangents in
+   *     radians.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::atan(input);
+  }
+};
+
+/**
+ * @brief Applies atan to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyAtanTupleCore {
+  /**
+   * @brief Writes the inverse tangent results for blocks Index through zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the atan results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply atan to all elements of a tuple.
@@ -2364,8 +3121,8 @@ template <typename Tuple_Type> struct ApplyAtanTupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplyAtanTupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                     1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplyAtanTupleCore, Tuple_Type>::compute(input,
+                                                                    output);
 }
 
 } // namespace AtanAugmentedMatrixAction
@@ -2491,6 +3248,7 @@ inline auto atan2(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix_y,
 
 namespace Atan2AugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 /**
  * @brief Helper struct to apply atan2 to each element of two std::tuples
  * using template metaprogramming.
@@ -2537,6 +3295,53 @@ template <typename Tuple_Type> struct ApplyAtan2TupleCore<Tuple_Type, 0> {
         std::get<0>(input_y).matrix, std::get<0>(input_x).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::atan2 to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the two-argument inverse tangent for one pair of
+   * corresponding blocks.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param y Block of vertical coordinates.
+   * @param x Corresponding block of horizontal coordinates.
+   * @return A block of the same matrix type containing the quadrant-aware
+   *     angles in radians.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &y, const MatrixType &x) const {
+    return Base::Matrix::atan2(y, x);
+  }
+};
+
+/**
+ * @brief Applies atan2 to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyAtan2TupleCore {
+  /**
+   * @brief Writes the two-argument inverse tangent results for blocks Index
+   * through zero.
+   *
+   * @param input Tuple of vertical-coordinate blocks.
+   * @param[out] output Tuple receiving the atan2 results at the corresponding
+   *     block indices.
+   * @param x Tuple of matching horizontal-coordinate blocks.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output,
+                      const Tuple_Type &x) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input, x);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply atan2 to all element pairs of two tuples.
@@ -2549,8 +3354,8 @@ template <typename Tuple_Type> struct ApplyAtan2TupleCore<Tuple_Type, 0> {
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input_y, Tuple_Type &output,
                     const Tuple_Type &input_x) {
-  ApplyAtan2TupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                      1>::compute(input_y, output, input_x);
+  AugmentedMath::AllBlocks<ApplyAtan2TupleCore, Tuple_Type>::compute(
+      input_y, output, input_x);
 }
 
 } // namespace Atan2AugmentedMatrixAction
@@ -2657,6 +3462,7 @@ inline auto sinh(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
 namespace SinhAugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplySinhTupleCore {
   /**
    * @brief Recursively applies sinh to tuple elements.
@@ -2682,6 +3488,47 @@ template <typename Tuple_Type> struct ApplySinhTupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::sinh(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::sinh to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the hyperbolic sine for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Matrix block supplying the input values.
+   * @return A block of the same matrix type containing the hyperbolic sines.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::sinh(input);
+  }
+};
+
+/**
+ * @brief Applies sinh to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplySinhTupleCore {
+  /**
+   * @brief Writes the hyperbolic sine results for blocks Index through zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the sinh results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply sinh to all elements of a tuple.
@@ -2692,8 +3539,8 @@ template <typename Tuple_Type> struct ApplySinhTupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplySinhTupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                     1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplySinhTupleCore, Tuple_Type>::compute(input,
+                                                                    output);
 }
 
 } // namespace SinhAugmentedMatrixAction
@@ -2797,6 +3644,7 @@ inline auto cosh(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
 namespace CoshAugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplyCoshTupleCore {
   /**
    * @brief Recursively applies cosh to tuple elements.
@@ -2822,6 +3670,47 @@ template <typename Tuple_Type> struct ApplyCoshTupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::cosh(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::cosh to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the hyperbolic cosine for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Matrix block supplying the input values.
+   * @return A block of the same matrix type containing the hyperbolic cosines.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::cosh(input);
+  }
+};
+
+/**
+ * @brief Applies cosh to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyCoshTupleCore {
+  /**
+   * @brief Writes the hyperbolic cosine results for blocks Index through zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the cosh results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply cosh to all elements of a tuple.
@@ -2832,8 +3721,8 @@ template <typename Tuple_Type> struct ApplyCoshTupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplyCoshTupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                     1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplyCoshTupleCore, Tuple_Type>::compute(input,
+                                                                    output);
 }
 
 } // namespace CoshAugmentedMatrixAction
@@ -2953,6 +3842,7 @@ inline auto tanh(const Matrix<DefSparse, T, M, N, SparseAvailable> &matrix)
 
 namespace TanhAugmentedMatrixAction {
 
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename Tuple_Type, std::size_t Index> struct ApplyTanhTupleCore {
   /**
    * @brief Recursively applies tanh to tuple elements.
@@ -2978,6 +3868,49 @@ template <typename Tuple_Type> struct ApplyTanhTupleCore<Tuple_Type, 0> {
     std::get<0>(output).matrix = Base::Matrix::tanh(std::get<0>(input).matrix);
   }
 };
+#else
+/**
+ * @brief Adapts Base::Matrix::tanh to the blockwise tuple transform.
+ */
+struct Operation {
+  /**
+   * @brief Computes the hyperbolic tangent for one matrix block.
+   *
+   * @tparam MatrixType Underlying base matrix type of the block.
+   * @param input Matrix block supplying the input values.
+   * @return A block of the same matrix type containing the hyperbolic
+   *     tangents.
+   */
+  template <typename MatrixType>
+  MatrixType operator()(const MatrixType &input) const {
+    return Base::Matrix::tanh(input);
+  }
+};
+
+/**
+ * @brief Applies tanh to the selected prefix of an augmented matrix's block
+ * tuple.
+ *
+ * A single index pack visits each block from Index down to zero.
+ *
+ * @tparam Tuple_Type Tuple of matrix blocks for the operands and result.
+ * @tparam Index Last block index to include in the expansion.
+ */
+template <typename Tuple_Type, std::size_t Index> struct ApplyTanhTupleCore {
+  /**
+   * @brief Writes the hyperbolic tangent results for blocks Index through
+   * zero.
+   *
+   * @param input Tuple supplying the input blocks.
+   * @param[out] output Tuple receiving the tanh results at the corresponding
+   *     block indices.
+   */
+  static void compute(const Tuple_Type &input, Tuple_Type &output) {
+    AugmentedMath::transform(AugmentedMath::BlockIndices<Index + 1>{}, output,
+                             Operation{}, input);
+  }
+};
+#endif
 
 /**
  * @brief Wrapper function to apply tanh to all elements of a tuple.
@@ -2988,8 +3921,8 @@ template <typename Tuple_Type> struct ApplyTanhTupleCore<Tuple_Type, 0> {
  */
 template <typename Tuple_Type>
 inline void compute(const Tuple_Type &input, Tuple_Type &output) {
-  ApplyTanhTupleCore<Tuple_Type, std::tuple_size<Tuple_Type>::value -
-                                     1>::compute(input, output);
+  AugmentedMath::AllBlocks<ApplyTanhTupleCore, Tuple_Type>::compute(input,
+                                                                    output);
 }
 
 } // namespace TanhAugmentedMatrixAction
@@ -3127,9 +4060,180 @@ inline void write_stored(Matrix<DefSparse, T, M, N, S> &out, T value) {
 }
 
 /**
+ * @brief Identifies a stored entry by its logical row, column, and traversal
+ * slot.
+ *
+ * Rows and columns are zero-based. The slot is the row-major ordinal for dense
+ * matrices, the diagonal index for diagonal matrices, or the offset in the CSR
+ * values array for sparse matrices.
+ */
+struct Position {
+  std::size_t row, col, slot;
+};
+
+/**
+ * @brief Reads a dense matrix entry by its row and column.
+ *
+ * @tparam T Stored element type.
+ * @tparam M Number of matrix rows.
+ * @tparam N Number of matrix columns.
+ * @tparam S Storage descriptor of the matrix type.
+ * @param a Input dense matrix.
+ * @param p Position of the stored entry in the array of columns.
+ * @return The stored element by value.
+ */
+template <class T, std::size_t M, std::size_t N, class S>
+inline T read_stored(const Matrix<DefDense, T, M, N, S> &a, Position p) {
+  return a.matrix.data[p.col][p.row];
+}
+/**
+ * @brief Reads a diagonal matrix entry by its diagonal index.
+ *
+ * @tparam T Stored element type.
+ * @tparam M Length of the diagonal.
+ * @tparam N Column extent encoded by the diagonal matrix type.
+ * @tparam S Storage descriptor of the matrix type.
+ * @param a Input diagonal matrix.
+ * @param p Position of the stored entry in the diagonal array.
+ * @return The stored element by value.
+ */
+template <class T, std::size_t M, std::size_t N, class S>
+inline T read_stored(const Matrix<DefDiag, T, M, N, S> &a, Position p) {
+  return a.matrix.data[p.row];
+}
+/**
+ * @brief Reads a sparse matrix entry by its CSR slot.
+ *
+ * @tparam T Stored element type.
+ * @tparam M Number of matrix rows.
+ * @tparam N Number of matrix columns.
+ * @tparam S Compile-time sparsity pattern.
+ * @param a Input sparse matrix.
+ * @param p Position of the stored entry in the values array.
+ * @return The stored element by value.
+ */
+template <class T, std::size_t M, std::size_t N, class S>
+inline T read_stored(const Matrix<DefSparse, T, M, N, S> &a, Position p) {
+  return a.matrix.values[p.slot];
+}
+/**
+ * @brief Assigns a stored dense entry by its row and column.
+ *
+ * @tparam T Stored element type.
+ * @tparam M Number of matrix rows.
+ * @tparam N Number of matrix columns.
+ * @tparam S Storage descriptor of the matrix type.
+ * @param[in,out] a Matrix containing the target array of columns.
+ * @param p Position of the entry to update.
+ * @param value Value to store.
+ */
+template <class T, std::size_t M, std::size_t N, class S>
+inline void write_stored(Matrix<DefDense, T, M, N, S> &a, Position p, T value) {
+  a.matrix.data[p.col][p.row] = value;
+}
+/**
+ * @brief Assigns a stored diagonal entry by its diagonal index.
+ *
+ * @tparam T Stored element type.
+ * @tparam M Length of the diagonal.
+ * @tparam N Column extent encoded by the diagonal matrix type.
+ * @tparam S Storage descriptor of the matrix type.
+ * @param[in,out] a Matrix containing the target diagonal array.
+ * @param p Position of the entry to update.
+ * @param value Value to store.
+ */
+template <class T, std::size_t M, std::size_t N, class S>
+inline void write_stored(Matrix<DefDiag, T, M, N, S> &a, Position p, T value) {
+  a.matrix.data[p.row] = value;
+}
+/**
+ * @brief Assigns a stored sparse entry by its CSR slot.
+ *
+ * @tparam T Stored element type.
+ * @tparam M Number of matrix rows.
+ * @tparam N Number of matrix columns.
+ * @tparam S Compile-time sparsity pattern.
+ * @param[in,out] a Matrix containing the target values array.
+ * @param p Position of the entry to update.
+ * @param value Value to store.
+ */
+template <class T, std::size_t M, std::size_t N, class S>
+inline void write_stored(Matrix<DefSparse, T, M, N, S> &a, Position p,
+                         T value) {
+  a.matrix.values[p.slot] = value;
+}
+
+/**
+ * @brief Enumerates the logical coordinates of a dense matrix in row-major
+ * order.
+ *
+ * The slot is row * A::COLS + col, independent of how the dense matrix stores
+ * its columns.
+ *
+ * @tparam Reverse True to visit the positions in reverse order.
+ * @tparam A Input dense matrix type.
+ * @tparam F Callable accepting a Position.
+ * @param f Callback invoked once for each visited entry.
+ */
+template <bool Reverse = false, class A, class F>
+inline void stored_positions(DefDense, const A &, const F &f) {
+  Base::Matrix::IndexRange::apply<A::ROWS>([&](std::size_t r) {
+    const auto row = Reverse ? A::ROWS - 1 - r : r;
+    Base::Matrix::IndexRange::apply<A::COLS>([&](std::size_t c) {
+      const auto col = Reverse ? A::COLS - 1 - c : c;
+      f(Position{row, col, row * A::COLS + col});
+    });
+  });
+}
+/**
+ * @brief Enumerates the stored diagonal of a matrix.
+ *
+ * For diagonal entry i, the row, column, and storage slot are all i.
+ *
+ * @tparam Reverse True to visit the positions in reverse order.
+ * @tparam A Input diagonal matrix type.
+ * @tparam F Callable accepting a Position.
+ * @param f Callback invoked once for each visited entry.
+ */
+template <bool Reverse = false, class A, class F>
+inline void stored_positions(DefDiag, const A &, const F &f) {
+  Base::Matrix::IndexRange::apply<A::ROWS>([&](std::size_t offset) {
+    const auto i = Reverse ? A::ROWS - 1 - offset : offset;
+    f(Position{i, i, i});
+  });
+}
+/**
+ * @brief Enumerates stored CSR entries in row and slot order.
+ *
+ * Row pointers delimit each range of slots. The column comes from the index
+ * array at that slot, so empty rows generate no callback.
+ *
+ * @tparam Reverse True to visit the positions in reverse order.
+ * @tparam A Input sparse matrix type.
+ * @tparam F Callable accepting a Position.
+ * @param f Callback invoked once for each visited entry.
+ */
+template <bool Reverse = false, class A, class F>
+inline void stored_positions(DefSparse, const A &, const F &f) {
+  using P = CSRPointersFromSparseAvailable<typename A::SparseAvailable_Type>;
+  using I = CSRIndicesFromSparseAvailable<typename A::SparseAvailable_Type>;
+  Base::Matrix::IndexRange::apply<A::ROWS>([&](std::size_t r) {
+    const auto row = Reverse ? A::ROWS - 1 - r : r;
+    const auto first = P::list[row], end = P::list[row + 1];
+    Base::Matrix::IndexRange::apply_span<A::COLS>(
+        0, end - first, [&](std::size_t offset) {
+          const auto slot = Reverse ? end - 1 - offset : first + offset;
+          f(Position{row, I::list[slot], slot});
+        });
+  });
+}
+
+/**
  * @brief Selects the sequence of stored coordinates for a storage category.
- * @tparam Storage Dense, diagonal or sparse storage tag.
- * @tparam Operation Callback receiving the row, column and storage index.
+ *
+ * @tparam Storage Dense, diagonal, or sparse storage tag.
+ * @tparam Operation Callback accepting the logical row, column, and storage
+ * index as template arguments.
  */
 template <class Storage, class Operation> struct StoredTraversal;
 
@@ -3210,13 +4314,52 @@ template <class Operation> struct StoredTraversal<DefSparse, Operation> {
 };
 
 /**
- * @brief Invokes Operation::apply<Row,Col,Index> for each stored position.
- * @param a Matrix to visit. Its const qualification is preserved.
- * @param args Additional callback arguments forwarded by reference.
+ * @brief Invokes an operation on each stored position using shared index
+ * packs.
+ *
+ * @tparam Operation Callback type exposing apply(Position, matrix, args...).
+ * @tparam A Matrix type, with its input const qualification preserved.
+ * @tparam Args Types of the additional callback arguments.
+ * @param a Matrix whose stored entries are visited.
+ * @param args Additional arguments passed by reference to each invocation.
+ */
+template <class Operation, class A, class... Args>
+inline void visit_stored_implement(std::true_type, A &a, Args &...args) {
+  stored_positions(typename A::Matrix_Type{}, a,
+                   [&](Position p) { Operation::apply(p, a, args...); });
+}
+
+/**
+ * @brief Expands the stored coordinates as template arguments to the
+ * operation.
+ *
+ * @tparam Operation Callback type exposing apply<Row, Col, Index>(matrix,
+ *     args...).
+ * @tparam A Matrix type, with its input const qualification preserved.
+ * @tparam Args Types of the additional callback arguments.
+ * @param a Matrix whose stored entries are visited.
+ * @param args Additional arguments passed by reference to each invocation.
+ */
+template <class Operation, class A, class... Args>
+inline void visit_stored_implement(std::false_type, A &a, Args &...args) {
+  StoredTraversal<typename A::Matrix_Type, Operation>::run(a, args...);
+}
+
+/**
+ * @brief Visits the entries present in the storage category of the input
+ * matrix.
+ *
+ * @tparam Operation Callback type implementing the selected form of apply.
+ * @tparam A Matrix type, with its input const qualification preserved.
+ * @tparam Args Types of the additional callback arguments.
+ * @param a Matrix whose stored entries are visited.
+ * @param args Additional arguments passed by reference to each invocation.
  */
 template <class Operation, class A, class... Args>
 inline void visit_stored(A &a, Args &...args) {
-  StoredTraversal<typename A::Matrix_Type, Operation>::run(a, args...);
+  using Native = typename std::remove_cv<A>::type;
+  using Shared = MatrixTraversal::Share<Native, Native, A::ROWS, A::COLS>;
+  visit_stored_implement<Operation>(Shared{}, a, args...);
 }
 
 /**
@@ -3533,6 +4676,20 @@ template <Predicate P, class T> inline bool classify(const Complex<T> &x) {
  */
 struct FillEntry {
   /**
+   * @brief Writes the fill value at a position in the output.
+   *
+   * @tparam Out Destination matrix type.
+   * @tparam T Type of the converted fill value.
+   * @param p Position supplied by the output traversal.
+   * @param[in,out] out Matrix containing the entry to fill.
+   * @param value Value to assign.
+   */
+  template <class Out, class T>
+  static void apply(Position p, Out &out, const T &value) {
+    write_stored(out, p, value);
+  }
+
+  /**
    * @brief Writes the fill value to a dense output cell.
    */
   template <std::size_t Row, std::size_t Col, std::size_t Index, class Out,
@@ -3564,6 +4721,24 @@ inline void fill_gaps(Out &out, F &f, std::false_type) {
  * @brief Maps a stored input directly to the corresponding output cell.
  */
 struct MapEntry {
+  /**
+   * @brief Maps a stored input entry and writes the result at its logical
+   * coordinates.
+   *
+   * @tparam A Source matrix type.
+   * @tparam Out Destination matrix type.
+   * @tparam F Unary scalar mapping.
+   * @param p Logical coordinates and storage slot in the source.
+   * @param a Input matrix.
+   * @param[in,out] out Dense matrix receiving the mapped value.
+   * @param f Function applied to the stored value.
+   */
+  template <class A, class Out, class F>
+  static void apply(Position p, const A &a, Out &out, F &f) {
+    const typename Out::Value_Complex_Type value = f(read_stored(a, p));
+    write_stored(out, p, value);
+  }
+
   /**
    * @brief Reads one stored value, applies f, and writes the result.
    */
@@ -3790,6 +4965,27 @@ template <class A, bool Axis0> struct DiffShape {
  */
 template <bool Down> struct DifferenceEntry {
   /**
+   * @brief Writes the difference between adjacent logical cells to one output
+   * entry.
+   *
+   * Down selects the next row when true and the next column otherwise. Missing
+   * sparse entries are read as zero.
+   *
+   * @tparam Out Dense difference matrix type.
+   * @tparam A Input matrix type.
+   * @param p Output coordinate and starting coordinate in the input.
+   * @param[in,out] out Destination for the difference.
+   * @param a Matrix supplying the adjacent values.
+   */
+  template <class Out, class A>
+  static void apply(Position p, Out &out, const A &a) {
+    const auto next = MatrixTraversal::read(a, p.row + (Down ? 1 : 0),
+                                            p.col + (Down ? 0 : 1));
+    write_stored(out, p,
+                 subtract(next, MatrixTraversal::read(a, p.row, p.col)));
+  }
+
+  /**
    * @brief Fills one dense output cell from two fixed logical coordinates.
    */
   template <std::size_t Row, std::size_t Col, std::size_t Index, class Out,
@@ -3809,7 +5005,9 @@ template <bool Axis0, class A>
 inline typename DiffShape<A, Axis0>::Result difference(const A &a) {
   using Shape = DiffShape<A, Axis0>;
   typename Shape::Result result;
-  visit_stored<DifferenceEntry<Shape::down>>(result, a);
+  using Result = typename Shape::Result;
+  using Shared = MatrixTraversal::Share<Result, A, Result::ROWS, Result::COLS>;
+  visit_stored_implement<DifferenceEntry<Shape::down>>(Shared{}, result, a);
   return result;
 }
 
@@ -3909,14 +5107,63 @@ template <SumAxis Axis> struct CumsumEntry {
 };
 
 /**
- * @brief Expands a cumulative sum for the specified axis.
+ * @brief Accumulates prefix sums using shared row-major traversal.
+ *
+ * The first cell of each selected axis starts a new sum. Subsequent cells read
+ * the preceding prefix from the output.
+ *
+ * @tparam Axis Direction of accumulation, or flat for a row-major prefix.
+ * @tparam A Input matrix type.
+ * @tparam Out Dense result matrix type with the promoted accumulator type.
+ * @param a Matrix supplying values, including structural zeros.
+ * @param[out] out Dense destination for the prefix sums.
+ */
+template <SumAxis Axis, class A, class Out>
+inline void cumulative_entries(const A &a, Out &out, std::true_type) {
+  using T = typename Out::Value_Complex_Type;
+  stored_positions(DefDense{}, a, [&](Position p) {
+    const std::size_t i = p.slot;
+    const T value = static_cast<T>(MatrixTraversal::read(a, p.row, p.col));
+    const bool first = Axis == SumAxis::axis0   ? p.row == 0
+                       : Axis == SumAxis::axis1 ? p.col == 0
+                                                : i == 0;
+    const std::size_t stride = Axis == SumAxis::axis0 ? A::COLS : 1;
+    const std::size_t prev = first ? i : i - stride;
+    out.matrix.data[i % Out::COLS][i / Out::COLS] =
+        first ? value
+              : add(static_cast<T>(
+                        out.matrix.data[prev % Out::COLS][prev / Out::COLS]),
+                    value);
+  });
+}
+/**
+ * @brief Expands prefix sums with one compile-time index per input cell.
+ *
+ * @tparam Axis Direction of accumulation, or flat for a row-major prefix.
+ * @tparam A Input matrix type.
+ * @tparam Out Dense result matrix type with the promoted accumulator type.
+ * @param a Matrix supplying the summands.
+ * @param[out] out Dense destination for the cumulative sums.
+ */
+template <SumAxis Axis, class A, class Out>
+inline void cumulative_entries(const A &a, Out &out, std::false_type) {
+  for_indices<A::ROWS * A::COLS, CumsumEntry<Axis>>(a, out);
+}
+
+/**
+ * @brief Computes cumulative sums along the selected axis.
+ *
+ * @tparam Axis Direction of accumulation, or flat for a row-major prefix.
+ * @tparam A Input matrix type.
  * @param a Input matrix.
- * @return Dense matrix of promoted prefix sums.
+ * @return Dense matrix of promoted prefix sums with the shape specified by
+ *     CumsumShape.
  */
 template <SumAxis Axis, class A>
 inline typename CumsumShape<A, Axis>::Result cumulative_sum(const A &a) {
   typename CumsumShape<A, Axis>::Result result;
-  for_indices<A::ROWS * A::COLS, CumsumEntry<Axis>>(a, result);
+  cumulative_entries<Axis>(a, result,
+                           MatrixTraversal::Share<A, A, A::ROWS, A::COLS>{});
   return result;
 }
 

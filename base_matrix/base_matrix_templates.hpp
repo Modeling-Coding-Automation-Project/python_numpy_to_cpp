@@ -25,6 +25,7 @@
 
 #include "base_matrix_macros.hpp"
 
+#include <limits>
 #include <tuple>
 #include <type_traits>
 
@@ -619,6 +620,253 @@ struct RepeatColumnAvailable<0, ColumnAvailable, Columns...> {
   using type = TemplatesOperation::SparseAvailableColumns<Columns...>;
 };
 
+namespace SparseDetail {
+/** @brief Enable the default shortcuts for generating sparsity metadata. */
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
+constexpr bool use_optimized_metadata = false;
+#else
+constexpr bool use_optimized_metadata = true;
+#endif
+
+/**
+ * @brief Builds the flag type for one row in a uniform sparsity pattern.
+ *
+ * @tparam Value Availability flag shared by all positions.
+ * @tparam Indices Index pack whose length gives the number of repetitions.
+ */
+template <bool Value, typename Indices> struct UniformRow;
+/**
+ * @brief Repeats Value once per column to produce a ColumnAvailable row.
+ *
+ * @tparam Value Availability flag shared by all positions.
+ * @tparam I Index pack positions used to repeat the row flags or types.
+ */
+template <bool Value, std::size_t... I>
+struct UniformRow<Value, IndexPack<I...>> {
+  using type = ColumnAvailable<(static_cast<void>(I), Value)...>;
+};
+template <typename Row, std::size_t> using RepeatRow = Row;
+/**
+ * @brief Builds a sparsity pattern by repeating one row type.
+ *
+ * @tparam Row Canonical row type.
+ * @tparam Indices Index pack whose length gives the number of repetitions.
+ */
+template <typename Row, typename Indices> struct UniformRows;
+/**
+ * @brief Expands the row index pack into as many copies of Row in
+ * SparseAvailable.
+ *
+ * @tparam Row Canonical row type.
+ * @tparam I Index pack positions used to repeat the row flags or types.
+ */
+template <typename Row, std::size_t... I>
+struct UniformRows<Row, IndexPack<I...>> {
+  using type = SparseAvailable<RepeatRow<Row, I>...>;
+};
+/**
+ * @brief Represents an M-by-N mask with a single availability flag. Its row
+ * and column subscripts satisfy the same interface as an explicit flag table.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam Value Availability flag shared by all positions.
+ */
+template <std::size_t M, std::size_t N, bool Value> struct LongUniformMask {
+  static constexpr std::size_t number_of_rows = M;
+  static constexpr std::size_t row_size = N;
+  /**
+   * @brief Provides the column subscript for a uniform row.
+   */
+  struct Row {
+    /**
+     * @brief Reads the flag at any column of the row.
+     *
+     * @return The common availability flag Value.
+     */
+    constexpr bool operator[](std::size_t) const { return Value; }
+  };
+  /**
+   * @brief Provides row subscripting for the uniform mask without storing row
+   * objects.
+   */
+  struct Rows {
+    /**
+     * @brief Accesses any row of the uniform pattern.
+     *
+     * @return A row view whose entries all equal Value.
+     */
+    constexpr Row operator[](std::size_t) const { return {}; }
+  };
+  static constexpr Rows lists{};
+};
+template <std::size_t M, std::size_t N, bool Value>
+constexpr typename LongUniformMask<M, N, Value>::Rows
+    LongUniformMask<M, N, Value>::lists;
+
+/**
+ * @brief Builds a canonical mask by expanding one row of flags and repeating
+ * its type for every row.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam Value Availability flag shared by all positions.
+ * @tparam Long Whether an axis requires a uniform descriptor.
+ */
+template <std::size_t M, std::size_t N, bool Value,
+          bool Long = (M >= 32768 || N >= 32768)>
+struct UniformMask {
+  using type = typename UniformRows<
+      typename UniformRow<Value, typename MakeIndexPack<N>::type>::type,
+      typename MakeIndexPack<M>::type>::type;
+};
+/**
+ * @brief Stores the shape and its constant flag when an axis is too long to
+ * expand into a parameter pack.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam Value Availability flag shared by all positions.
+ */
+template <std::size_t M, std::size_t N, bool Value>
+struct UniformMask<M, N, Value, true> {
+  using type = LongUniformMask<M, N, Value>;
+};
+template <std::size_t M, std::size_t N, bool Value>
+using UniformPattern = typename UniformMask<M, N, Value>::type;
+
+/**
+ * @brief Visits Count consecutive indices by splitting the range until each
+ * leaf fits in a short pack.
+ *
+ * @tparam Count Number of entries in the interval.
+ * @tparam Leaf Whether to expand the remaining indices in a single pack.
+ */
+template <std::size_t Count, bool Leaf = (Count <= 8)>
+struct FillDescriptorRange {
+  /**
+   * @brief Calls visit for the first half of the range and then for the
+   * remaining indices.
+   *
+   * @tparam Function Callable accepting one absolute index.
+   * @param first Absolute index of the first table entry to fill.
+   * @param visit Callback invoked with each absolute index.
+   */
+  template <typename Function>
+  static void run(std::size_t first, const Function &visit) {
+    FillDescriptorRange<Count / 2>::run(first, visit);
+    FillDescriptorRange<Count - Count / 2>::run(first + Count / 2, visit);
+  }
+};
+/**
+ * @brief Expands up to eight consecutive indices in a single leaf, including
+ * an empty range.
+ *
+ * @tparam Count Number of entries in the interval.
+ */
+template <std::size_t Count> struct FillDescriptorRange<Count, true> {
+  /**
+   * @brief Calls visit on each index first + I, in ascending order. The index
+   * pack supplies offsets within the leaf.
+   *
+   * @tparam Function Callable accepting one absolute index.
+   * @tparam I Positions expanded in pack order.
+   * @param first Absolute index of the first table entry to fill.
+   * @param visit Callback invoked with each absolute index.
+   */
+  template <typename Function, std::size_t... I>
+  static void fill(std::size_t first, const Function &visit, IndexPack<I...>) {
+    int ordered[] = {0, (static_cast<void>(visit(first + I)), 0)...};
+    static_cast<void>(ordered);
+  }
+  /**
+   * @brief Creates the local offsets and visits Count indices beginning at
+   * first.
+   *
+   * @tparam Function Callable accepting one absolute index.
+   * @param first Absolute index of the first table entry to fill.
+   * @param visit Callback invoked with each absolute index.
+   */
+  template <typename Function>
+  static void run(std::size_t first, const Function &visit) {
+    fill(first, visit, typename MakeIndexPack<Count>::type{});
+  }
+};
+
+/**
+ * @brief Represents regularly spaced CSR row pointers or the repeating column
+ * indices of full rows. Indexed access computes an entry directly.
+ *
+ * @tparam Size Number of entries in the CSR list.
+ * @tparam Width Number of stored columns per row.
+ * @tparam Pointers True for row offsets and false for column indices.
+ */
+template <std::size_t Size, std::size_t Width, bool Pointers>
+struct UniformCSR {
+  static constexpr std::size_t size = Size;
+  using list_type = const std::size_t *;
+  /**
+   * @brief Provides indexed and contiguous access to the uniform CSR metadata.
+   */
+  struct List {
+    /**
+     * @brief Computes a row offset as i times the width, or a column as the
+     * position within a row.
+     *
+     * @param i Zero-based entry in the CSR list.
+     * @return The CSR row offset or column index at position i.
+     */
+    constexpr std::size_t operator[](std::size_t i) const {
+      return Pointers ? i * Width : Width == 0 ? 0 : i % Width;
+    }
+    /**
+     * @brief Exposes the uniform CSR entries as a contiguous array,
+     * initialized once on first use.
+     *
+     * @return A pointer to the first entry, valid for the lifetime of the
+     * program.
+     */
+    operator list_type() const {
+      static const Storage table{};
+      return table.values;
+    }
+  };
+  static constexpr List list{};
+
+private:
+  /**
+   * @brief Owns the contiguous array returned when a caller requests a pointer
+   * to the uniform CSR metadata.
+   */
+  struct Storage {
+    std::size_t values[Size == 0 ? 1 : Size]{};
+    /**
+     * @brief Fills the array in index order using the descriptor's indexed
+     * access.
+     */
+    Storage() {
+      FillDescriptorRange<Size>::run(
+          0, [&](std::size_t i) { values[i] = list[i]; });
+    }
+  };
+};
+template <std::size_t Size, std::size_t Width, bool Pointers>
+constexpr typename UniformCSR<Size, Width, Pointers>::List
+    UniformCSR<Size, Width, Pointers>::list;
+} // namespace SparseDetail
+
+/**
+ * @brief Tests whether a uniform mask contains a stored entry. Its value is
+ * true for a nonempty shape with an active flag.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam Value Availability flag shared by all positions.
+ */
+template <std::size_t M, std::size_t N, bool Value>
+struct CheckSparseAvailableEmpty<SparseDetail::LongUniformMask<M, N, Value>>
+    : std::integral_constant<bool, Value && M != 0 && N != 0> {};
+
 } // namespace TemplatesOperation
 
 /**
@@ -634,9 +882,15 @@ struct RepeatColumnAvailable<0, ColumnAvailable, Columns...> {
  * (as generated by GenerateTrueColumnAvailable<N>) for M cols using
  * RepeatColumnAvailable.
  */
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <std::size_t M, std::size_t N>
 using DenseAvailable = typename TemplatesOperation::RepeatColumnAvailable<
     M, TemplatesOperation::GenerateTrueColumnAvailable<N>>::type;
+#else
+template <std::size_t M, std::size_t N>
+using DenseAvailable =
+    TemplatesOperation::SparseDetail::UniformPattern<M, N, true>;
+#endif
 
 /**
  * @brief Alias template for creating a dense matrix availability mask with all
@@ -652,9 +906,15 @@ using DenseAvailable = typename TemplatesOperation::RepeatColumnAvailable<
  * @see TemplatesOperation::RepeatColumnAvailable
  * @see TemplatesOperation::GenerateFalseColumnAvailable
  */
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <std::size_t M, std::size_t N>
 using DenseAvailableEmpty = typename TemplatesOperation::RepeatColumnAvailable<
     M, TemplatesOperation::GenerateFalseColumnAvailable<N>>::type;
+#else
+template <std::size_t M, std::size_t N>
+using DenseAvailableEmpty =
+    TemplatesOperation::SparseDetail::UniformPattern<M, N, false>;
+#endif
 
 /* Create Diag Available */
 
@@ -773,13 +1033,58 @@ struct DiagonalRow<Row, IndexPack<Columns...>> {
   using type = ColumnAvailable<(Row == Columns)...>;
 };
 
+/**
+ * @brief Rotates a canonical diagonal mask row to obtain the preceding row's
+ * flag pattern.
+ *
+ * @tparam Row Canonical row type.
+ */
+template <typename Row> struct ShiftDiagonalLeft;
+/**
+ * @brief Moves the first flag to the end of the row and shifts the remaining
+ * flags one column to the left.
+ *
+ * @tparam Head First flag of the row.
+ * @tparam Tail Flags following the first column.
+ */
+template <bool Head, bool... Tail>
+struct ShiftDiagonalLeft<
+    CompiledSparseMatrixElementList<available_list_array<Head, Tail...>>> {
+  using type =
+      CompiledSparseMatrixElementList<available_list_array<Tail..., Head>>;
+};
+
+/**
+ * @brief Constructs diagonal row R by shifting row R + 1, with periodic
+ * independent rows to bound recursion depth.
+ *
+ * @tparam R Zero-based row index.
+ * @tparam N Size of the square diagonal mask.
+ * @tparam Start Whether this row is generated directly from its column
+ *               indices.
+ */
+template <std::size_t R, std::size_t N,
+          bool Start = (R + 1 == N || R % 16 == 15 || N < 256)>
+struct DiagonalBlockRow
+    : ShiftDiagonalLeft<typename DiagonalBlockRow<R + 1, N>::type> {};
+/**
+ * @brief Starts a block by testing each column against the diagonal row index
+ * directly.
+ *
+ * @tparam R Zero-based row index.
+ * @tparam N Size of the square diagonal mask.
+ */
+template <std::size_t R, std::size_t N>
+struct DiagonalBlockRow<R, N, true>
+    : DiagonalRow<R, typename MakeIndexPack<N>::type> {};
+
 /** @brief Builds all mask rows using the same index pack for both axes. */
 template <typename Indices> struct DiagonalRows;
 
 template <std::size_t... Rows> struct DiagonalRows<IndexPack<Rows...>> {
   using Indices = IndexPack<Rows...>;
-  using type =
-      SparseAvailableColumns<typename DiagonalRow<Rows, Indices>::type...>;
+  using type = SparseAvailableColumns<
+      typename DiagonalBlockRow<Rows, sizeof...(Rows)>::type...>;
 };
 
 } // namespace SparseDetail
@@ -804,6 +1109,113 @@ template <std::size_t M>
 using DiagAvailable = typename TemplatesOperation::SparseDetail::DiagonalRows<
     typename TemplatesOperation::SparseDetail::MakeIndexPack<M>::type>::type;
 #endif
+
+namespace TemplatesOperation {
+namespace SparseDetail {
+/**
+ * @brief Defers comparison with the canonical diagonal type until a pattern
+ * passes the shape and first-row checks.
+ *
+ * @tparam Pattern Input sparsity pattern.
+ * @tparam Candidate Whether the pattern satisfies the initial diagonal checks.
+ */
+template <typename Pattern, bool Candidate>
+struct CompareDiagonal : std::false_type {};
+/**
+ * @brief Tests whether the candidate has exactly the canonical diagonal row
+ * types.
+ *
+ * @tparam Pattern Input sparsity pattern.
+ */
+template <typename Pattern>
+struct CompareDiagonal<Pattern, true>
+    : std::is_same<Pattern, DiagAvailable<Pattern::number_of_rows>> {};
+/**
+ * @brief Identifies large canonical diagonal masks eligible for direct CSR
+ * generation and transpose.
+ *
+ * @tparam Pattern Input sparsity pattern.
+ * @tparam Enabled Whether optimized metadata generation is enabled.
+ */
+template <typename Pattern, bool Enabled = use_optimized_metadata>
+struct IsCanonicalDiagonal : std::false_type {};
+/**
+ * @brief Checks a square canonical mask with at least 256 rows before
+ * comparing its type with DiagAvailable.
+ *
+ * @tparam First First canonical row type.
+ * @tparam Rest Remaining row types.
+ */
+template <typename First, typename... Rest>
+struct IsCanonicalDiagonal<SparseAvailable<First, Rest...>, true>
+    : CompareDiagonal<SparseAvailable<First, Rest...>,
+                      (sizeof...(Rest) >= 255 &&
+                       First::size == sizeof...(Rest) + 1 && First::list[0] &&
+                       !First::list[1])> {};
+/**
+ * @brief Converts a sequence of consecutive positions into the corresponding
+ * CSR list type.
+ *
+ * @tparam Pack Pack of zero-based positions.
+ */
+template <typename Pack> struct SequentialCSR;
+/**
+ * @brief Preserves the pack order when forming the CSR list of consecutive
+ * positions.
+ *
+ * @tparam I Positions expanded in pack order.
+ */
+template <std::size_t... I> struct SequentialCSR<IndexPack<I...>> {
+  using type = CSRIndices<I...>;
+};
+
+/**
+ * @brief Tests whether a canonical row is available at every column.
+ *
+ * @tparam Row Canonical row type.
+ */
+template <typename Row> struct IsFullRow : std::false_type {};
+/**
+ * @brief Combines the row flags with a logical AND to detect a fully stored
+ * row.
+ *
+ * @tparam Bits Availability flags of the row, in column order.
+ */
+template <bool... Bits>
+struct IsFullRow<ColumnAvailable<Bits...>> : All<Bits...> {};
+/**
+ * @brief Detects a full pattern that can use uniformly spaced CSR metadata.
+ *
+ * @tparam P Input sparsity pattern.
+ * @tparam Enabled Whether optimized metadata generation is enabled.
+ */
+template <typename P, bool Enabled = use_optimized_metadata>
+struct HasLongFullStorage : std::false_type {};
+/**
+ * @brief Checks that a large canonical mask repeats the same fully populated
+ * row throughout.
+ *
+ * @tparam First First canonical row type.
+ * @tparam R Canonical row types in input order.
+ */
+template <typename First, typename... R>
+struct HasLongFullStorage<SparseAvailable<First, R...>, true>
+    : std::integral_constant<
+          bool, (First::size != 0 && sizeof...(R) + 1 > 32767 / First::size &&
+                 All<std::is_same<First, R>::value...>::value &&
+                 IsFullRow<First>::value)> {};
+/**
+ * @brief Reads the full-storage property directly from a compact uniform mask.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam V Availability flag shared by all positions.
+ */
+template <std::size_t M, std::size_t N, bool V>
+struct HasLongFullStorage<LongUniformMask<M, N, V>, true>
+    : std::integral_constant<bool, V> {};
+} // namespace SparseDetail
+} // namespace TemplatesOperation
 
 /* Create Sparse Available from Indices and Pointers */
 
@@ -970,27 +1382,136 @@ struct CreateSparsePointersLoop<N, CSRIndices, CSRPointers, 0, ConsecutiveIndex,
 
 } // namespace TemplatesOperation
 
+namespace TemplatesOperation {
+namespace SparseDetail {
+constexpr std::size_t mask_word_bits = std::numeric_limits<std::size_t>::digits;
+
 /**
- * @brief Alias template to create a sparse matrix availability type from row
- * indices and row pointers.
+ * @brief Collects the columns in one word of a CSR row. Combining bits with OR
+ * supports repeated and unsorted indices.
  *
- * This alias uses the TemplatesOperation::CreateSparsePointersLoop to generate
- * a SparseAvailableColumns type based on the provided row indices and row
- * pointers. It is typically used to represent the availability of rows in a
- * sparse matrix, where each column's availability is determined by the row
- * indices and pointers.
- *
- * @tparam N The number of rows in the matrix.
- * @tparam CSRIndices A type representing the row indices.
- * @tparam CSRPointers A type representing the row pointers.
- *
- * The resulting type is a SparseAvailableColumns type with the availability of
- * each column determined by the provided row indices and pointers.
+ * @tparam Indices CSR column-index descriptor.
+ * @param first First CSR slot of the row span.
+ * @param end One past the last CSR slot in the row span.
+ * @param word Zero-based word index in the row mask.
+ * @return An occupancy word with one bit for each column in the requested
+ * group.
  */
+template <typename Indices>
+constexpr std::size_t csr_word(std::size_t first, std::size_t end,
+                               std::size_t word) {
+  return first == end ? 0
+         : end - first == 1
+             ? (Indices::list[first] / mask_word_bits == word
+                    ? std::size_t(1) << (Indices::list[first] % mask_word_bits)
+                    : 0)
+             : csr_word<Indices>(first, first + (end - first) / 2, word) |
+                   csr_word<Indices>(first + (end - first) / 2, end, word);
+}
+template <typename I, typename P, std::size_t R, std::size_t W>
+using CSRWord =
+    std::integral_constant<std::size_t,
+                           csr_word<I>(P::list[R], P::list[R + 1], W)>;
+/**
+ * @brief Reconstructs a canonical row of flags from CSR column indices and row
+ * pointers.
+ *
+ * @tparam I CSR column-index descriptor.
+ * @tparam P CSR row-pointer descriptor.
+ * @tparam R Zero-based row index.
+ * @tparam Columns Sequence of logical column indices.
+ */
+template <typename I, typename P, std::size_t R, typename Columns>
+struct CSRMaskRow;
+/**
+ * @brief Extracts the occupancy bit for each requested column from the cached
+ * words for row R.
+ *
+ * @tparam I CSR column-index descriptor.
+ * @tparam P CSR row-pointer descriptor.
+ * @tparam R Zero-based row index.
+ * @tparam C Zero-based column indices.
+ */
+template <typename I, typename P, std::size_t R, std::size_t... C>
+struct CSRMaskRow<I, P, R, IndexPack<C...>> {
+  using type = ColumnAvailable<(
+      (CSRWord<I, P, R, C / mask_word_bits>::value >> (C % mask_word_bits)) &
+      1u)...>;
+};
+/**
+ * @brief Builds the row types of a canonical sparsity mask from CSR metadata.
+ *
+ * @tparam I CSR column-index descriptor.
+ * @tparam P CSR row-pointer descriptor.
+ * @tparam Columns Sequence of logical column indices.
+ * @tparam Rows Sequence of logical row indices.
+ */
+template <typename I, typename P, typename Columns, typename Rows>
+struct CSRMask;
+/**
+ * @brief Expands the requested rows in order, using the same column pack for
+ * each row.
+ *
+ * @tparam I CSR column-index descriptor.
+ * @tparam P CSR row-pointer descriptor.
+ * @tparam Columns Sequence of logical column indices.
+ * @tparam R Logical row indices in the pattern.
+ */
+template <typename I, typename P, typename Columns, std::size_t... R>
+struct CSRMask<I, P, Columns, IndexPack<R...>> {
+  using type = SparseAvailable<typename CSRMaskRow<I, P, R, Columns>::type...>;
+};
+/**
+ * @brief Reconstructs an N-column mask using every row delimited by the CSR
+ * pointer list.
+ *
+ * @tparam N Number of columns in the input mask.
+ * @tparam I CSR column-index descriptor.
+ * @tparam P CSR row-pointer descriptor.
+ */
+template <std::size_t N, typename I, typename P>
+struct MaskFromCSR : CSRMask<I, P, typename MakeIndexPack<N>::type,
+                             typename MakeIndexPack<P::size - 1>::type> {};
+/**
+ * @brief Recovers a fully available uniform mask from regular row offsets and
+ * consecutive columns.
+ *
+ * @tparam N Number of columns in the input mask.
+ * @tparam Entries Number of entries in the CSR column list.
+ * @tparam Pointers Number of CSR row boundaries, including the final offset.
+ */
+template <std::size_t N, std::size_t Entries, std::size_t Pointers>
+struct MaskFromCSR<N, UniformCSR<Entries, N, false>,
+                   UniformCSR<Pointers, N, true>> {
+  using type = UniformPattern<Pointers - 1, N, true>;
+};
+/**
+ * @brief Recovers an all-false mask from empty row spans and the single-zero
+ * column-index sentinel.
+ *
+ * @tparam N Number of columns in the input mask.
+ * @tparam Pointers Number of CSR row boundaries, including the final offset.
+ */
+template <std::size_t N, std::size_t Pointers>
+struct MaskFromCSR<N, CSRIndices<0>, UniformCSR<Pointers, 0, true>> {
+  using type = UniformPattern<Pointers - 1, N, false>;
+};
+} // namespace SparseDetail
+} // namespace TemplatesOperation
+
+/** @brief Reconstruct the canonical availability mask from raw CSR indices and
+ * row pointers. */
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <std::size_t N, typename CSRIndices, typename CSRPointers>
 using CreateSparseAvailableFromIndicesAndPointers =
     typename TemplatesOperation::CreateSparsePointersLoop<
         N, CSRIndices, CSRPointers, (CSRPointers::size - 1), 0>::type;
+#else
+template <std::size_t N, typename CSRIndices, typename CSRPointers>
+using CreateSparseAvailableFromIndicesAndPointers =
+    typename TemplatesOperation::SparseDetail::MaskFromCSR<N, CSRIndices,
+                                                           CSRPointers>::type;
+#endif
 
 namespace TemplatesOperation {
 
@@ -1453,17 +1974,36 @@ using ConcatenateColumnAvailable =
 namespace TemplatesOperation {
 
 /**
- * @brief A template struct to get the ColumnAvailable type at a specific index
- * from a SparseAvailable type.
+ * @brief Reads a row from a descriptor exposing availability through two
+ * subscripts.
  *
- * This struct provides a type alias 'type' that is set to the ColumnAvailable
- * type at index N in the SparseAvailable type, effectively extracting the
- * availability information for that specific column.
- *
- * @tparam N The index of the row to retrieve.
- * @tparam SparseAvailable The SparseAvailable type containing multiple rows.
+ * @tparam P Input sparsity pattern.
+ * @tparam R Zero-based row index.
+ * @tparam C Sequence of column indices to read.
  */
-template <std::size_t N, typename SparseAvailable> struct GetColumnAvailable;
+template <typename P, std::size_t R, typename C> struct ReadMaskRow;
+/**
+ * @brief Expands the selected row's flags into a ColumnAvailable type in
+ * column order.
+ *
+ * @tparam P Input sparsity pattern.
+ * @tparam R Zero-based row index.
+ * @tparam C Zero-based column indices.
+ */
+template <typename P, std::size_t R, std::size_t... C>
+struct ReadMaskRow<P, R, SparseDetail::IndexPack<C...>> {
+  using type = ColumnAvailable<P::lists[R][C]...>;
+};
+/**
+ * @brief Extracts row N of a descriptor as a canonical ColumnAvailable type.
+ *
+ * @tparam N Index of the logical row to retrieve.
+ * @tparam P Input sparsity pattern.
+ */
+template <std::size_t N, typename P>
+struct GetColumnAvailable
+    : ReadMaskRow<P, N,
+                  typename SparseDetail::MakeIndexPack<P::row_size>::type> {};
 
 /**
  * @brief Specialization of GetColumnAvailable for SparseAvailable types.
@@ -1478,7 +2018,53 @@ template <std::size_t N, typename SparseAvailable> struct GetColumnAvailable;
  */
 template <std::size_t N, typename... Columns>
 struct GetColumnAvailable<N, SparseAvailable<Columns...>> {
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
   using type = typename std::tuple_element<N, std::tuple<Columns...>>::type;
+#else
+  using Rows = SparseDetail::IndexedTypeList<
+      typename SparseDetail::MakeIndexPack<sizeof...(Columns)>::type,
+      Columns...>;
+  using type = SparseDetail::TypeAt<N, Rows>;
+#endif
+};
+
+/**
+ * @brief Materializes a descriptor as canonical row types for a sequence of
+ * row indices.
+ *
+ * @tparam P Input sparsity pattern.
+ * @tparam R Sequence of logical row indices.
+ */
+template <typename P, typename R> struct MakeCanonicalMask;
+/**
+ * @brief Forms a SparseAvailable mask from the canonical row type at each
+ * requested index.
+ *
+ * @tparam P Input sparsity pattern.
+ * @tparam R Logical row indices in the pattern.
+ */
+template <typename P, std::size_t... R>
+struct MakeCanonicalMask<P, SparseDetail::IndexPack<R...>> {
+  using type = SparseAvailable<typename GetColumnAvailable<R, P>::type...>;
+};
+/**
+ * @brief Converts a descriptor to canonical row types for operations that
+ * combine different representations.
+ *
+ * @tparam P Input sparsity pattern.
+ */
+template <typename P>
+struct CanonicalMask
+    : MakeCanonicalMask<
+          P, typename SparseDetail::MakeIndexPack<P::number_of_rows>::type> {};
+/**
+ * @brief Reuses the row types of a mask already represented by
+ * SparseAvailable.
+ *
+ * @tparam R Canonical row types in input order.
+ */
+template <typename... R> struct CanonicalMask<SparseAvailable<R...>> {
+  using type = SparseAvailable<R...>;
 };
 
 } // namespace TemplatesOperation
@@ -1499,7 +2085,26 @@ struct GetColumnAvailable<N, SparseAvailable<Columns...>> {
  * both input SparseAvailable types.
  */
 template <typename SparseAvailable1, typename SparseAvailable2>
-struct ConcatenateSparseAvailable;
+struct ConcatenateSparseAvailable
+    : ConcatenateSparseAvailable<
+          typename TemplatesOperation::CanonicalMask<SparseAvailable1>::type,
+          typename TemplatesOperation::CanonicalMask<SparseAvailable2>::type> {
+};
+/**
+ * @brief Combines two uniform masks of the same width and flag into one mask
+ * with M + P rows.
+ *
+ * @tparam M Number of rows in the upper input.
+ * @tparam P Number of rows in the lower input.
+ * @tparam N Number of columns in the input mask.
+ * @tparam V Availability flag shared by all positions.
+ */
+template <std::size_t M, std::size_t P, std::size_t N, bool V>
+struct ConcatenateSparseAvailable<
+    TemplatesOperation::SparseDetail::LongUniformMask<M, N, V>,
+    TemplatesOperation::SparseDetail::LongUniformMask<P, N, V>> {
+  using type = TemplatesOperation::SparseDetail::UniformPattern<M + P, N, V>;
+};
 
 /**
  * @brief Specialization of ConcatenateSparseAvailable for two SparseAvailable
@@ -1588,6 +2193,60 @@ struct ConcatenateSparseAvailableHorizontallyLoop<SparseAvailable_A,
       typename GetColumnAvailable<0, SparseAvailable_B>::type>::type>;
 };
 
+/**
+ * @brief Selects horizontal row concatenation from the heights and
+ * representations of the two input masks.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam MatchingHeight Whether the left and right patterns have equal row
+ *                        counts.
+ */
+template <typename A, typename B,
+          bool MatchingHeight = (A::number_of_rows == B::number_of_rows)>
+struct JoinHorizontal
+    : ConcatenateSparseAvailableHorizontallyLoop<A, B, A::number_of_rows - 1> {
+};
+
+/**
+ * @brief Concatenates corresponding left and right row flags in a single pack
+ * expansion.
+ *
+ * @tparam A Row types of the left mask.
+ * @tparam B Corresponding row types of the right mask.
+ */
+template <typename... A, typename... B>
+struct JoinHorizontal<SparseAvailable<A...>, SparseAvailable<B...>, true> {
+  using type =
+      SparseAvailable<typename ConcatenateColumnAvailableLists<A, B>::type...>;
+};
+
+/**
+ * @brief Materializes equal-height descriptors as canonical masks before
+ * joining their rows.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ */
+template <typename A, typename B>
+struct JoinHorizontal<A, B, true>
+    : JoinHorizontal<typename CanonicalMask<A>::type,
+                     typename CanonicalMask<B>::type> {};
+/**
+ * @brief Concatenates equal-height uniform masks by adding their widths and
+ * preserving the shared flag.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam K Number of columns in the right operand.
+ * @tparam V Availability flag shared by all positions.
+ */
+template <std::size_t M, std::size_t N, std::size_t K, bool V>
+struct JoinHorizontal<SparseDetail::LongUniformMask<M, N, V>,
+                      SparseDetail::LongUniformMask<M, K, V>, true> {
+  using type = SparseDetail::UniformPattern<M, N + K, V>;
+};
+
 } // namespace TemplatesOperation
 
 /**
@@ -1604,11 +2263,18 @@ struct ConcatenateSparseAvailableHorizontallyLoop<SparseAvailable_A,
  * The resulting type is a SparseAvailableColumns type that contains all rows
  * from both input SparseAvailable types, concatenated horizontally.
  */
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename SparseAvailable_A, typename SparseAvailable_B>
 using ConcatenateSparseAvailableHorizontally =
     typename TemplatesOperation::ConcatenateSparseAvailableHorizontallyLoop<
         SparseAvailable_A, SparseAvailable_B,
         SparseAvailable_A::number_of_rows - 1>::type;
+#else
+template <typename SparseAvailable_A, typename SparseAvailable_B>
+using ConcatenateSparseAvailableHorizontally =
+    typename TemplatesOperation::JoinHorizontal<SparseAvailable_A,
+                                                SparseAvailable_B>::type;
+#endif
 
 /* Concatenate ColumnAvailable with SparseAvailable  */
 
@@ -2044,12 +2710,47 @@ struct ExpandRowIndices<Column, IndexPack<Ordinals...>> {
       IndexPack<nonzero_position<Column>(Ordinals, 0, Column::size)...>;
 };
 
+/**
+ * @brief Resolves each stored-entry ordinal to its column in a sparse row.
+ *
+ * @tparam Column Availability flags of the row.
+ * @tparam Ordinals Sequence of positions within the stored values of the row.
+ * @tparam First First stored logical column.
+ * @tparam Contiguous Whether the active columns form a single consecutive run.
+ */
+template <typename Column, class Ordinals, std::size_t First, bool Contiguous>
+struct ExpandStoredColumns : ExpandRowIndices<Column, Ordinals> {};
+
+/**
+ * @brief Builds consecutive column indices by adding each ordinal to the first
+ * stored column.
+ *
+ * @tparam Column Availability flags of the row.
+ * @tparam I Positions expanded in pack order.
+ * @tparam First First stored logical column.
+ */
+template <typename Column, std::size_t... I, std::size_t First>
+struct ExpandStoredColumns<Column, IndexPack<I...>, First, true> {
+  using type = IndexPack<(First + I)...>;
+};
+
 /** @brief Shares the computed index pack between rows with the same type. */
 template <typename Column> struct RowIndices {
   static constexpr std::size_t size = count_nonzero<Column>(0, Column::size);
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
   using type =
       typename ExpandRowIndices<Column,
                                 typename MakeIndexPack<size>::type>::type;
+#else
+  static constexpr std::size_t first =
+      size ? nonzero_position<Column>(0, 0, Column::size) : 0;
+  static constexpr bool contiguous =
+      size <= 1 ||
+      nonzero_position<Column>(size - 1, 0, Column::size) - first + 1 == size;
+  using type =
+      typename ExpandStoredColumns<Column, typename MakeIndexPack<size>::type,
+                                   first, contiguous>::type;
+#endif
 };
 
 /** @brief Concatenates row index packs with balanced template recursion. */
@@ -2096,12 +2797,76 @@ template <typename Pattern> struct SparseIndices {
           Pattern, CheckSparseAvailableEmpty<Pattern>::value>::type>::type;
 };
 
+/**
+ * @brief Selects the CSR column-index generator for canonical sparse or
+ * diagonal rows.
+ *
+ * @tparam Pattern Input sparsity pattern.
+ * @tparam Diagonal Whether the mask is structurally diagonal.
+ */
+template <typename Pattern, bool Diagonal> struct IndicesFromRows;
+/**
+ * @brief Concatenates the stored columns from each row and preserves the
+ * empty-pattern sentinel.
+ *
+ * @tparam Columns Canonical row types in storage order.
+ */
 template <typename... Columns>
-struct SparseIndices<SparseAvailable<Columns...>> {
+struct IndicesFromRows<SparseAvailable<Columns...>, false> {
   using Rows = IndexedTypeList<typename MakeIndexPack<sizeof...(Columns)>::type,
                                typename RowIndices<Columns>::type...>;
   using type = typename ToCanonicalCSRIndices<
       typename MergeRowIndices<Rows, 0, sizeof...(Columns)>::type>::type;
+};
+/**
+ * @brief Generates one consecutive CSR column index per diagonal row.
+ *
+ * @tparam P Input sparsity pattern.
+ */
+template <typename P>
+struct IndicesFromRows<P, true>
+    : SequentialCSR<typename MakeIndexPack<P::number_of_rows>::type> {};
+/**
+ * @brief Selects diagonal or general row index generation when the
+ * full-storage shortcut does not apply.
+ *
+ * @tparam P Input sparsity pattern.
+ * @tparam Full Whether the full-storage shortcut applies.
+ */
+template <typename P, bool Full = HasLongFullStorage<P>::value>
+struct SelectIndicesFromRows
+    : IndicesFromRows<P, IsCanonicalDiagonal<P>::value> {};
+/**
+ * @brief Represents the repeated column sequence of fully stored rows with a
+ * uniform CSR descriptor.
+ *
+ * @tparam P Input sparsity pattern.
+ */
+template <typename P> struct SelectIndicesFromRows<P, true> {
+  using type = UniformCSR<P::number_of_rows * P::row_size, P::row_size, false>;
+};
+/**
+ * @brief Derives CSR column indices from the explicit row types of a canonical
+ * mask.
+ *
+ * @tparam C Canonical row types of the input mask.
+ */
+template <typename... C>
+struct SparseIndices<SparseAvailable<C...>>
+    : SelectIndicesFromRows<SparseAvailable<C...>> {};
+
+/**
+ * @brief Generates repeating columns for a full uniform mask, or the
+ * single-zero sentinel when no entries are stored.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam V Availability flag shared by all positions.
+ */
+template <std::size_t M, std::size_t N, bool V>
+struct SparseIndices<LongUniformMask<M, N, V>> {
+  using type = typename std::conditional<
+      V && M != 0 && N != 0, UniformCSR<M * N, N, false>, CSRIndices<0>>::type;
 };
 
 /** @brief Caches row counts without carrying the complete sparsity pattern. */
@@ -2402,11 +3167,74 @@ template <typename Pattern> struct SparsePointers {
           Pattern>::type>::type;
 };
 
+/**
+ * @brief Selects the CSR row-pointer generator according to the diagonal
+ * structure of the mask.
+ *
+ * @tparam Pattern Input sparsity pattern.
+ * @tparam Diagonal Whether the mask is structurally diagonal.
+ */
+template <typename Pattern, bool Diagonal> struct PointersFromRows;
+/**
+ * @brief Builds row pointers from prefix sums of the stored-column counts of
+ * all rows.
+ *
+ * @tparam Columns Canonical row types in storage order.
+ */
 template <typename... Columns>
-struct SparsePointers<SparseAvailable<Columns...>> {
+struct PointersFromRows<SparseAvailable<Columns...>, false> {
   using Counts = RowCounts<count_nonzero<Columns>(0, Columns::size)...>;
   using type = typename ExpandRowPointers<
       Counts, typename MakeIndexPack<sizeof...(Columns) + 1>::type>::type;
+};
+/**
+ * @brief Emits consecutive row offsets starting at zero for a pattern with one
+ * diagonal entry per row.
+ *
+ * @tparam P Input sparsity pattern.
+ */
+template <typename P>
+struct PointersFromRows<P, true>
+    : SequentialCSR<typename MakeIndexPack<P::number_of_rows + 1>::type> {};
+/**
+ * @brief Selects diagonal or general row offsets when full rows cannot use a
+ * constant stride.
+ *
+ * @tparam P Input sparsity pattern.
+ * @tparam Full Whether the full-storage shortcut applies.
+ */
+template <typename P, bool Full = HasLongFullStorage<P>::value>
+struct SelectPointersFromRows
+    : PointersFromRows<P, IsCanonicalDiagonal<P>::value> {};
+/**
+ * @brief Represents full-row offsets by their constant stride, including the
+ * offset past the last row.
+ *
+ * @tparam P Input sparsity pattern.
+ */
+template <typename P> struct SelectPointersFromRows<P, true> {
+  using type = UniformCSR<P::number_of_rows + 1, P::row_size, true>;
+};
+/**
+ * @brief Derives all CSR row offsets from the explicit row types of a
+ * canonical mask.
+ *
+ * @tparam C Canonical row types of the input mask.
+ */
+template <typename... C>
+struct SparsePointers<SparseAvailable<C...>>
+    : SelectPointersFromRows<SparseAvailable<C...>> {};
+
+/**
+ * @brief Uses N as the row stride for a full mask and zero for an empty mask.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam V Availability flag shared by all positions.
+ */
+template <std::size_t M, std::size_t N, bool V>
+struct SparsePointers<LongUniformMask<M, N, V>> {
+  using type = UniformCSR<M + 1, (V ? N : 0), true>;
 };
 
 } // namespace SparseDetail
@@ -2661,6 +3489,510 @@ struct AccumulateTriangularElementNumberStructExtend<TriangularCountNumbers, M,
 
 /* Create Upper Triangular Sparse Matrix Row Indices and Pointers */
 
+namespace TemplatesOperation {
+namespace SparseDetail {
+
+/**
+ * @brief Adds a fixed column offset to a sequence of local indices.
+ *
+ * @tparam Offset Starting logical column for the resulting sequence.
+ * @tparam Pack Pack of zero-based positions.
+ */
+template <std::size_t Offset, typename Pack> struct OffsetColumns;
+/**
+ * @brief Produces the shifted sequence by adding Offset to each local column.
+ *
+ * @tparam Offset Starting logical column for the resulting sequence.
+ * @tparam C Local columns before adding the offset.
+ */
+template <std::size_t Offset, std::size_t... C>
+struct OffsetColumns<Offset, IndexPack<C...>> {
+  using type = IndexPack<(Offset + C)...>;
+};
+
+/**
+ * @brief Concatenates the stored columns from Count triangular rows, splitting
+ * the row range into balanced halves.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam N Number of columns in the input mask.
+ * @tparam First Index of the first row in the interval.
+ * @tparam Count Number of consecutive rows to include.
+ */
+template <bool Upper, std::size_t N, std::size_t First, std::size_t Count>
+struct TriangleRows {
+  using type = typename ConcatenateIndexPacks<
+      typename TriangleRows<Upper, N, First, Count / 2>::type,
+      typename TriangleRows<Upper, N, First + Count / 2,
+                            Count - Count / 2>::type>::type;
+};
+/**
+ * @brief Emits one row's consecutive columns, clipping the triangular region
+ * to the matrix width.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam N Number of columns in the input mask.
+ * @tparam First Index of the first row in the interval.
+ */
+template <bool Upper, std::size_t N, std::size_t First>
+struct TriangleRows<Upper, N, First, 1> {
+  static constexpr std::size_t width =
+      Upper ? (First < N ? N - First : 0) : (First < N ? First + 1 : N);
+  using type =
+      typename OffsetColumns<Upper ? First : 0,
+                             typename MakeIndexPack<width>::type>::type;
+};
+/**
+ * @brief Ends the triangular row expansion with an empty index pack.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam N Number of columns in the input mask.
+ * @tparam First Index of the first row in the interval.
+ */
+template <bool Upper, std::size_t N, std::size_t First>
+struct TriangleRows<Upper, N, First, 0> {
+  using type = IndexPack<>;
+};
+
+/**
+ * @brief Computes the triangular number for n terms, dividing the even factor
+ * before multiplication.
+ *
+ * @param n Number of terms in the triangular sum.
+ * @return The sum of the integers from 1 through n.
+ */
+constexpr std::size_t triangle_prefix(std::size_t n) {
+  return n % 2 == 0 ? (n / 2) * (n + 1) : n * ((n + 1) / 2);
+}
+/**
+ * @brief Counts the stored entries in triangular rows preceding row. Rows
+ * extending past the square part are handled using the rectangular width.
+ *
+ * @param upper True for upper-triangular storage and false for
+ *              lower-triangular storage.
+ * @param cols Number of logical columns.
+ * @param row Zero-based logical row.
+ * @return The CSR offset of row, including the end offset when row equals the
+ * height.
+ */
+constexpr std::size_t triangle_offset(bool upper, std::size_t cols,
+                                      std::size_t row) {
+  return upper ? (row < cols ? row * (cols - row) + triangle_prefix(row)
+                             : triangle_prefix(cols))
+               : (row < cols ? triangle_prefix(row)
+                             : triangle_prefix(cols) + (row - cols) * cols);
+}
+/**
+ * @brief Enables pack-based triangular CSR generation for large shapes in the
+ * optimized metadata configuration.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <std::size_t M, std::size_t N>
+struct UseLargeTriangularCSR
+    : std::integral_constant<bool, use_optimized_metadata &&
+                                       (M >= 256 || N >= 256 ||
+                                        (N != 0 && M > 4096 / N))> {};
+
+/**
+ * @brief Selects the formula-based triangular mask when the rectangular shape
+ * exceeds 32768 cells.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <std::size_t M, std::size_t N>
+struct UseCompactTriangle
+    : std::integral_constant<bool, (N != 0 && M > 32768 / N)> {};
+
+/**
+ * @brief Provides the shared flag storage used by all rows of a triangular
+ * mask.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam Columns Sequence of logical column indices.
+ */
+template <bool Upper, class Columns> struct TriangleBits;
+/**
+ * @brief Constructs two runs of opposite flags, each one row wide, and a
+ * trailing false flag.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam C Zero-based column indices.
+ */
+template <bool Upper, std::size_t... C>
+struct TriangleBits<Upper, IndexPack<C...>> {
+  static constexpr bool values[2 * sizeof...(C) + 1] = {
+      (static_cast<void>(C), !Upper)..., (static_cast<void>(C), Upper)...,
+      false};
+};
+template <bool Upper, std::size_t... C>
+constexpr bool
+    TriangleBits<Upper, IndexPack<C...>>::values[2 * sizeof...(C) + 1];
+
+/**
+ * @brief Represents triangular availability rows as slices into the shared
+ * flag storage.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam N Number of columns in the input mask.
+ * @tparam Rows Sequence of logical row indices.
+ */
+template <bool Upper, std::size_t N, class Rows> struct TrianglePatternRows;
+/**
+ * @brief Assigns each row a pointer into the two flag runs so that its slice
+ * changes value at the diagonal.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam N Number of columns in the input mask.
+ * @tparam R Row indices in expansion order.
+ */
+template <bool Upper, std::size_t N, std::size_t... R>
+struct TrianglePatternRows<Upper, N, IndexPack<R...>> {
+  using Bits = TriangleBits<Upper, typename MakeIndexPack<N>::type>;
+  static constexpr std::size_t number_of_rows = sizeof...(R);
+  static constexpr std::size_t row_size = N;
+  /**
+   * @brief Calculates how many columns of the requested row lie in the first
+   * run of flags.
+   *
+   * @param row Zero-based logical row.
+   * @return The leading run length, clipped to the matrix width.
+   */
+  static constexpr std::size_t first_run(std::size_t row) {
+    return row >= N ? N : (Upper ? row : row + 1);
+  }
+  static constexpr const bool *lists[sizeof...(R)] = {
+      (Bits::values + (N - first_run(R)))...};
+};
+template <bool Upper, std::size_t N, std::size_t... R>
+constexpr const bool
+    *TrianglePatternRows<Upper, N, IndexPack<R...>>::lists[sizeof...(R)];
+
+/**
+ * @brief Supplies the dimensions and row views of an M-by-N triangular
+ * availability mask.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <bool Upper, std::size_t M, std::size_t N>
+struct TrianglePattern
+    : TrianglePatternRows<Upper, N, typename MakeIndexPack<M>::type> {};
+
+/**
+ * @brief Finds the triangular row containing a stored slot by bisecting the
+ * candidate row range.
+ *
+ * @param upper True for upper-triangular storage and false for
+ *              lower-triangular storage.
+ * @param cols Number of logical columns.
+ * @param slot Zero-based position in CSR storage.
+ * @param first First candidate row.
+ * @param last Exclusive upper bound of the candidate row range.
+ * @return The row whose CSR span contains slot.
+ */
+constexpr std::size_t triangle_row(bool upper, std::size_t cols,
+                                   std::size_t slot, std::size_t first,
+                                   std::size_t last) {
+  return last - first <= 1
+             ? first
+             : (slot < triangle_offset(upper, cols, first + (last - first) / 2)
+                    ? triangle_row(upper, cols, slot, first,
+                                   first + (last - first) / 2)
+                    : triangle_row(upper, cols, slot,
+                                   first + (last - first) / 2, last));
+}
+
+/**
+ * @brief Describes triangular CSR columns using the shape. Individual lookups
+ * compute a column directly, and pointer access materializes a contiguous
+ * table on demand.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <bool Upper, std::size_t M, std::size_t N> struct TriangleIndices {
+  static constexpr std::size_t size = triangle_offset(Upper, N, M);
+  using list_type = const std::size_t *;
+  /**
+   * @brief Maps a stored slot to its column when the start of its triangular
+   * row is already known.
+   *
+   * @param row Zero-based logical row.
+   * @param slot Zero-based position in CSR storage.
+   * @param row_start First CSR slot of the specified row.
+   * @return The column corresponding to slot in row.
+   */
+  static constexpr std::size_t column(std::size_t row, std::size_t slot,
+                                      std::size_t row_start) {
+    return (Upper ? row : 0) + (slot - row_start);
+  }
+  /**
+   * @brief Computes the start offset of a known row before translating its
+   * slot to a column.
+   *
+   * @param row Zero-based logical row.
+   * @param slot Zero-based position in CSR storage.
+   * @return The zero-based logical column for the slot.
+   */
+  static constexpr std::size_t at(std::size_t row, std::size_t slot) {
+    return column(row, slot, triangle_offset(Upper, N, row));
+  }
+  /**
+   * @brief Exposes the triangular column descriptor through indexed access and
+   * conversion to a raw pointer.
+   */
+  struct List {
+    /**
+     * @brief Locates the row containing the slot and evaluates its column
+     * within that row.
+     *
+     * @param slot Zero-based position in CSR storage.
+     * @return The column at the requested CSR slot.
+     */
+    constexpr std::size_t operator[](std::size_t slot) const {
+      return at(triangle_row(Upper, N, slot, 0, M), slot);
+    }
+    /**
+     * @brief Materializes the contiguous triangular column table on first
+     * pointer access.
+     *
+     * @return A pointer to the first entry, valid for the lifetime of the
+     * program.
+     */
+    operator list_type() const {
+      static const Storage data{};
+      return data.values;
+    }
+  };
+  static constexpr List list{};
+
+private:
+  /**
+   * @brief Owns the column-index array used by callers that request a raw CSR
+   * pointer.
+   */
+  struct Storage {
+    std::size_t values[size];
+    /**
+     * @brief Populates the contiguous table with the stored column indices for
+     * each triangular row.
+     */
+    Storage() {
+      FillDescriptorRange<M>::run(0, [&](std::size_t row) { fill_row(row); });
+    }
+    /**
+     * @brief Writes the consecutive column indices for one row into its CSR
+     * slice.
+     *
+     * @param row Zero-based logical row.
+     */
+    void fill_row(std::size_t row) {
+      const std::size_t first = triangle_offset(Upper, N, row);
+      const std::size_t last = triangle_offset(Upper, N, row + 1);
+      for (std::size_t slot = first; slot < last; ++slot) {
+        values[slot] = column(row, slot, first);
+      }
+    }
+  };
+};
+template <bool Upper, std::size_t M, std::size_t N>
+constexpr typename TriangleIndices<Upper, M, N>::List
+    TriangleIndices<Upper, M, N>::list;
+
+/**
+ * @brief Builds explicit column indices from triangular rows when a compact
+ * descriptor is unnecessary.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam Compact Whether the mask or column list is represented by its
+ *                 dimensions.
+ */
+template <bool Upper, std::size_t M, std::size_t N,
+          bool Compact = UseCompactTriangle<M, N>::value>
+struct TriangleColumnIndices {
+  using type = typename ToCanonicalCSRIndices<
+      typename TriangleRows<Upper, N, 0, M>::type>::type;
+};
+/**
+ * @brief Selects a formula-based column descriptor for a large triangular
+ * factor.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <bool Upper, std::size_t M, std::size_t N>
+struct TriangleColumnIndices<Upper, M, N, true> {
+  using type = TriangleIndices<Upper, M, N>;
+};
+
+/**
+ * @brief Generates the CSR pointer list for a triangular matrix.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam N Number of columns in the input mask.
+ * @tparam Rows Sequence of row boundaries ending at the matrix height.
+ */
+template <bool Upper, std::size_t N, typename Rows> struct TrianglePointers;
+/**
+ * @brief Evaluates the triangular prefix count for every row boundary,
+ * including the final offset.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam N Number of columns in the input mask.
+ * @tparam R Row boundaries, including the end of the last row.
+ */
+template <bool Upper, std::size_t N, std::size_t... R>
+struct TrianglePointers<Upper, N, IndexPack<R...>> {
+  using type = CSRPointers<triangle_offset(Upper, N, R)...>;
+};
+
+/**
+ * @brief Computes availability flags for a row of an upper or lower triangular
+ * matrix.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam Row Zero-based row index.
+ * @tparam Columns Sequence of logical column indices.
+ */
+template <bool Upper, std::size_t Row, class Columns> struct TriangleMaskRow;
+/**
+ * @brief Marks columns on or above the diagonal for an upper triangle and on
+ * or below it for a lower triangle.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam Row Zero-based row index.
+ * @tparam C Zero-based column indices.
+ */
+template <bool Upper, std::size_t Row, std::size_t... C>
+struct TriangleMaskRow<Upper, Row, IndexPack<C...>> {
+  using type = ColumnAvailable<(Upper ? Row <= C : Row >= C)...>;
+};
+
+/**
+ * @brief Builds a canonical sparse mask from the selected triangular rows and
+ * columns.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam Rows Sequence of logical row indices.
+ * @tparam Columns Sequence of logical column indices.
+ */
+template <bool Upper, class Rows, class Columns> struct TriangleMask;
+/**
+ * @brief Combines the triangular flag rows in logical row order.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam R Row indices in expansion order.
+ * @tparam Columns Sequence of logical column indices.
+ */
+template <bool Upper, std::size_t... R, class Columns>
+struct TriangleMask<Upper, IndexPack<R...>, Columns> {
+  using type =
+      SparseAvailable<typename TriangleMaskRow<Upper, R, Columns>::type...>;
+};
+
+/**
+ * @brief Generates canonical row types for a triangular factor of the
+ * requested size.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam Compact Whether the mask or column list is represented by its
+ *                 dimensions.
+ */
+template <bool Upper, std::size_t M, std::size_t N,
+          bool Compact = UseCompactTriangle<M, N>::value>
+struct TriangleAvailability {
+  using type = typename TriangleMask<Upper, typename MakeIndexPack<M>::type,
+                                     typename MakeIndexPack<N>::type>::type;
+};
+/**
+ * @brief Represents a large triangular factor by shared row views.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <bool Upper, std::size_t M, std::size_t N>
+struct TriangleAvailability<Upper, M, N, true> {
+  using type = TrianglePattern<Upper, M, N>;
+};
+template <bool Upper, std::size_t M, std::size_t N>
+using TriangleAvailable = typename TriangleAvailability<Upper, M, N>::type;
+
+/**
+ * @brief Obtains the CSR columns directly from the shape of a triangular mask.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <bool Upper, std::size_t M, std::size_t N>
+struct SparseIndices<TrianglePattern<Upper, M, N>> {
+  using type = TriangleIndices<Upper, M, N>;
+};
+/**
+ * @brief Obtains the CSR offsets directly from the shape of a triangular mask.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <bool Upper, std::size_t M, std::size_t N>
+struct SparsePointers<TrianglePattern<Upper, M, N>> {
+  using type =
+      typename TrianglePointers<Upper, N,
+                                typename MakeIndexPack<M + 1>::type>::type;
+};
+} // namespace SparseDetail
+/**
+ * @brief Tests whether a triangular mask has at least one stored entry.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <bool Upper, std::size_t M, std::size_t N>
+struct CheckSparseAvailableEmpty<SparseDetail::TrianglePattern<Upper, M, N>>
+    : std::integral_constant<bool, (M != 0 && N != 0)> {};
+} // namespace TemplatesOperation
+
+/**
+ * @brief Generates upper-triangular column indices with the conventional row
+ * sequence.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam Large Whether the shape selects the large-matrix generator.
+ */
+template <std::size_t M, std::size_t N,
+          bool Large = TemplatesOperation::SparseDetail::UseLargeTriangularCSR<
+              M, N>::value>
+struct UpperTriangularCSRIndicesSelect {
+  using type = typename TemplatesOperation::ToCSRIndices<
+      TemplatesOperation::UpperTriangularRowNumbers<M, N>>::type;
+};
+/**
+ * @brief Builds upper-triangular CSR columns with pack expansion or a compact
+ * descriptor according to the shape.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <std::size_t M, std::size_t N>
+struct UpperTriangularCSRIndicesSelect<M, N, true> {
+  using type =
+      typename TemplatesOperation::SparseDetail::TriangleColumnIndices<true, M,
+                                                                       N>::type;
+};
 /**
  * @brief A template alias to create a sequence of upper triangular row indices
  * for a given range.
@@ -2676,9 +4008,40 @@ struct AccumulateTriangularElementNumberStructExtend<TriangularCountNumbers, M,
  * indices for the specified range.
  */
 template <std::size_t M, std::size_t N>
-using UpperTriangularCSRIndices = typename TemplatesOperation::ToCSRIndices<
-    TemplatesOperation::UpperTriangularRowNumbers<M, N>>::type;
+using UpperTriangularCSRIndices =
+    typename UpperTriangularCSRIndicesSelect<M, N>::type;
 
+/**
+ * @brief Builds upper-triangular row offsets by accumulating the conventional
+ * per-row counts.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam Large Whether the shape selects the large-matrix generator.
+ */
+template <std::size_t M, std::size_t N,
+          bool Large = TemplatesOperation::SparseDetail::UseLargeTriangularCSR<
+              M, N>::value>
+struct UpperTriangularCSRPointersSelect {
+  using type = typename TemplatesOperation::ToCSRPointers<
+      typename TemplatesOperation::
+          AccumulateTriangularElementNumberStructExtend<
+              typename TemplatesOperation::TriangularCountNumbers<M, N>::type,
+              M, N, (M <= N ? 0 : M - N)>::type>::type;
+};
+/**
+ * @brief Evaluates row offsets for a large upper triangle from its dimensions.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <std::size_t M, std::size_t N>
+struct UpperTriangularCSRPointersSelect<M, N, true> {
+  using type = typename TemplatesOperation::SparseDetail::TrianglePointers<
+      true, N,
+      typename TemplatesOperation::SparseDetail::MakeIndexPack<M +
+                                                               1>::type>::type;
+};
 /**
  * @brief A template alias to create row pointers for an upper triangular sparse
  * matrix.
@@ -2694,10 +4057,8 @@ using UpperTriangularCSRIndices = typename TemplatesOperation::ToCSRIndices<
  * of elements in each row of the upper triangular sparse matrix.
  */
 template <std::size_t M, std::size_t N>
-using UpperTriangularCSRPointers = typename TemplatesOperation::ToCSRPointers<
-    typename TemplatesOperation::AccumulateTriangularElementNumberStructExtend<
-        typename TemplatesOperation::TriangularCountNumbers<M, N>::type, M, N,
-        (M <= N ? 0 : M - N)>::type>::type;
+using UpperTriangularCSRPointers =
+    typename UpperTriangularCSRPointersSelect<M, N>::type;
 
 namespace TemplatesOperation {
 
@@ -2805,6 +4166,35 @@ using LowerTriangularRowNumbers =
 } // namespace TemplatesOperation
 
 /**
+ * @brief Builds lower-triangular column indices from the conventional row
+ * sequence.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam Large Whether the shape selects the large-matrix generator.
+ */
+template <std::size_t M, std::size_t N,
+          bool Large = TemplatesOperation::SparseDetail::UseLargeTriangularCSR<
+              M, N>::value>
+struct LowerTriangularCSRIndicesSelect {
+  using type = typename TemplatesOperation::ToCSRIndices<
+      TemplatesOperation::LowerTriangularRowNumbers<M, N>>::type;
+};
+/**
+ * @brief Generates lower-triangular CSR columns from a pack or compact
+ * descriptor for a supported rectangular shape.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <std::size_t M, std::size_t N>
+struct LowerTriangularCSRIndicesSelect<M, N, true> {
+  static_assert(M <= N, "M must be less than or equal to N");
+  using type =
+      typename TemplatesOperation::SparseDetail::TriangleColumnIndices<false, M,
+                                                                       N>::type;
+};
+/**
  * @brief A template alias to create a sequence of lower triangular row indices
  * for a given range.
  *
@@ -2819,8 +4209,8 @@ using LowerTriangularRowNumbers =
  * indices for the specified range.
  */
 template <std::size_t M, std::size_t N>
-using LowerTriangularCSRIndices = typename TemplatesOperation::ToCSRIndices<
-    TemplatesOperation::LowerTriangularRowNumbers<M, N>>::type;
+using LowerTriangularCSRIndices =
+    typename LowerTriangularCSRIndicesSelect<M, N>::type;
 
 namespace TemplatesOperation {
 
@@ -2914,6 +4304,37 @@ struct AccumulateLowerTriangularElementNumberStruct {
 } // namespace TemplatesOperation
 
 /**
+ * @brief Builds lower-triangular row offsets from the conventional row counts.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam Large Whether the shape selects the large-matrix generator.
+ */
+template <std::size_t M, std::size_t N,
+          bool Large = TemplatesOperation::SparseDetail::UseLargeTriangularCSR<
+              M, N>::value>
+struct LowerTriangularCSRPointersSelect {
+  using type = typename TemplatesOperation::ToCSRPointers<
+      typename TemplatesOperation::AccumulateLowerTriangularElementNumberStruct<
+          typename TemplatesOperation::LowerTriangularCountNumbers<M, N>::type,
+          M>::type>::type;
+};
+/**
+ * @brief Computes row offsets for a large lower triangle whose height does not
+ * exceed its width.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <std::size_t M, std::size_t N>
+struct LowerTriangularCSRPointersSelect<M, N, true> {
+  static_assert(M <= N, "M must be less than or equal to N");
+  using type = typename TemplatesOperation::SparseDetail::TrianglePointers<
+      false, N,
+      typename TemplatesOperation::SparseDetail::MakeIndexPack<M +
+                                                               1>::type>::type;
+};
+/**
  * @brief A template alias to create row pointers for a lower triangular sparse
  * matrix.
  *
@@ -2928,10 +4349,25 @@ struct AccumulateLowerTriangularElementNumberStruct {
  * of elements in each row of the lower triangular sparse matrix.
  */
 template <std::size_t M, std::size_t N>
-using LowerTriangularCSRPointers = typename TemplatesOperation::ToCSRPointers<
-    typename TemplatesOperation::AccumulateLowerTriangularElementNumberStruct<
-        typename TemplatesOperation::LowerTriangularCountNumbers<M, N>::type,
-        M>::type>::type;
+using LowerTriangularCSRPointers =
+    typename LowerTriangularCSRPointersSelect<M, N>::type;
+
+/** @brief Availability masks for upper and lower triangular factors. */
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
+template <std::size_t M, std::size_t N>
+using UpperTriangularAvailable = CreateSparseAvailableFromIndicesAndPointers<
+    N, UpperTriangularCSRIndices<M, N>, UpperTriangularCSRPointers<M, N>>;
+template <std::size_t M, std::size_t N>
+using LowerTriangularAvailable = CreateSparseAvailableFromIndicesAndPointers<
+    N, LowerTriangularCSRIndices<M, N>, LowerTriangularCSRPointers<M, N>>;
+#else
+template <std::size_t M, std::size_t N>
+using UpperTriangularAvailable =
+    TemplatesOperation::SparseDetail::TriangleAvailable<true, M, N>;
+template <std::size_t M, std::size_t N>
+using LowerTriangularAvailable =
+    TemplatesOperation::SparseDetail::TriangleAvailable<false, M, N>;
+#endif
 
 /* SparseAvailable Addition and Subtraction */
 
@@ -2949,7 +4385,57 @@ namespace TemplatesOperation {
  * @tparam MatrixB The second SparseAvailable type.
  */
 template <typename MatrixA, typename MatrixB>
-struct MatrixAddSubSparseAvailableHelper;
+struct MatrixAddSubSparseAvailableHelper
+    : MatrixAddSubSparseAvailableHelper<typename CanonicalMask<MatrixA>::type,
+                                        typename CanonicalMask<MatrixB>::type> {
+};
+/**
+ * @brief Forms the union with a uniform left mask. A full mask covers every
+ * cell and an empty mask leaves the right pattern unchanged.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam V Availability flag shared by all positions.
+ * @tparam B Right operand's sparsity pattern.
+ */
+template <std::size_t M, std::size_t N, bool V, typename B>
+struct MatrixAddSubSparseAvailableHelper<SparseDetail::LongUniformMask<M, N, V>,
+                                         B> {
+  using type =
+      typename std::conditional<V, SparseDetail::LongUniformMask<M, N, true>,
+                                B>::type;
+};
+/**
+ * @brief Forms the union with a uniform right mask. A full mask covers every
+ * cell and an empty mask leaves the left pattern unchanged.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam V Availability flag shared by all positions.
+ */
+template <typename A, std::size_t M, std::size_t N, bool V>
+struct MatrixAddSubSparseAvailableHelper<
+    A, SparseDetail::LongUniformMask<M, N, V>> {
+  using type =
+      typename std::conditional<V, SparseDetail::LongUniformMask<M, N, true>,
+                                A>::type;
+};
+/**
+ * @brief Combines two uniform availability flags to determine the mask of a
+ * sum or difference.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam A Uniform availability flag of the left mask.
+ * @tparam B Uniform availability flag of the right mask.
+ */
+template <std::size_t M, std::size_t N, bool A, bool B>
+struct MatrixAddSubSparseAvailableHelper<
+    SparseDetail::LongUniformMask<M, N, A>,
+    SparseDetail::LongUniformMask<M, N, B>> {
+  using type = SparseDetail::UniformPattern<M, N, (A || B)>;
+};
 
 /**
  * @brief Partial specialization of MatrixAddSubSparseAvailableHelper for the
@@ -2972,25 +4458,52 @@ struct MatrixAddSubSparseAvailableHelper<ColumnAvailable<ValuesA...>,
 };
 
 /**
- * @brief Partial specialization of MatrixAddSubSparseAvailableHelper for the
- * case when one of the SparseAvailable types is ColumnAvailable and the other
- * is SparseAvailable.
+ * @brief Selects row-wise union or the full-mask result for sparse addition
+ * and subtraction.
  *
- * This specialization defines a type alias 'type' that is set to a
- * SparseAvailable type containing the logical OR of the availability of each
- * column in the two SparseAvailable types.
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam Full Whether the full-storage shortcut applies.
+ */
+template <typename A, typename B, bool Full> struct UnionRows;
+/**
+ * @brief Combines corresponding canonical row types by taking the logical OR
+ * at each column.
  *
- * @tparam ValuesA The boolean values representing the availability of rows
- * in the first SparseAvailable type.
- * @tparam ValuesB The boolean values representing the availability of rows
- * in the second SparseAvailable type.
+ * @tparam ColumnsA Canonical row types from the left mask.
+ * @tparam ColumnsB Canonical row types from the right mask.
  */
 template <typename... ColumnsA, typename... ColumnsB>
-struct MatrixAddSubSparseAvailableHelper<SparseAvailable<ColumnsA...>,
-                                         SparseAvailable<ColumnsB...>> {
+struct UnionRows<SparseAvailable<ColumnsA...>, SparseAvailable<ColumnsB...>,
+                 false> {
   using type = SparseAvailable<
       typename MatrixAddSubSparseAvailableHelper<ColumnsA, ColumnsB>::type...>;
 };
+/**
+ * @brief Returns a fully available mask when either input already covers every
+ * coordinate.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ */
+template <typename A, typename B> struct UnionRows<A, B, true> {
+  using type =
+      SparseDetail::UniformPattern<A::number_of_rows, A::row_size, true>;
+};
+/**
+ * @brief Selects the union strategy for two canonical row packs using their
+ * full-storage traits.
+ *
+ * @tparam A Canonical row types of the left operand.
+ * @tparam B Canonical row types of the right operand.
+ */
+template <typename... A, typename... B>
+struct MatrixAddSubSparseAvailableHelper<SparseAvailable<A...>,
+                                         SparseAvailable<B...>>
+    : UnionRows<
+          SparseAvailable<A...>, SparseAvailable<B...>,
+          (SparseDetail::HasLongFullStorage<SparseAvailable<A...>>::value ||
+           SparseDetail::HasLongFullStorage<SparseAvailable<B...>>::value)> {};
 
 } // namespace TemplatesOperation
 
@@ -3303,17 +4816,308 @@ constexpr bool product_element(std::size_t row, std::size_t column,
                        row, column, begin + (end - begin) / 2, end);
 }
 
+/**
+ * @brief Packs the flags in a row interval into a word, using the group start
+ * as bit zero.
+ *
+ * @tparam Pattern Input sparsity pattern.
+ * @param row Zero-based logical row.
+ * @param start Column represented by the least significant bit.
+ * @param begin First column in the interval.
+ * @param end One past the final column in the interval.
+ * @return A word containing the available columns in the specified interval.
+ */
+template <typename Pattern>
+constexpr std::size_t row_word(std::size_t row, std::size_t start,
+                               std::size_t begin, std::size_t end) {
+  return begin == end ? 0
+         : end - begin == 1
+             ? (Pattern::lists[row][begin] ? std::size_t(1) << (begin - start)
+                                           : 0)
+             : row_word<Pattern>(row, start, begin, begin + (end - begin) / 2) |
+                   row_word<Pattern>(row, start, begin + (end - begin) / 2,
+                                     end);
+}
+
+/**
+ * @brief Caches one group of column flags from each row of the right operand
+ * of a symbolic product.
+ *
+ * @tparam Pattern Input sparsity pattern.
+ * @tparam Word Index of the requested group of output columns.
+ * @tparam Rows Sequence of logical row indices.
+ */
+template <typename Pattern, std::size_t Word, typename Rows>
+struct PackedColumn;
+/**
+ * @brief Packs one word from each row, clipping the final word to the
+ * pattern's width.
+ *
+ * @tparam Pattern Input sparsity pattern.
+ * @tparam Word Index of the requested group of output columns.
+ * @tparam R Row indices in expansion order.
+ */
+template <typename Pattern, std::size_t Word, std::size_t... R>
+struct PackedColumn<Pattern, Word, IndexSequence<R...>> {
+  static constexpr std::size_t start = Word * SparseDetail::mask_word_bits;
+  static constexpr std::size_t end =
+      start + SparseDetail::mask_word_bits < Pattern::row_size
+          ? start + SparseDetail::mask_word_bits
+          : Pattern::row_size;
+  static constexpr std::size_t values[sizeof...(R) + 1] = {
+      row_word<Pattern>(R, start, start, end)..., 0};
+};
+template <typename Pattern, std::size_t Word, std::size_t... R>
+constexpr std::size_t
+    PackedColumn<Pattern, Word, IndexSequence<R...>>::values[sizeof...(R) + 1];
+
+/**
+ * @brief Adapts a pack of stored columns to the indexed interface used by the
+ * word generator.
+ *
+ * @tparam Pack Pack of zero-based positions.
+ */
+template <typename Pack> struct PositionsList;
+/**
+ * @brief Stores the column positions in order with a trailing zero for an
+ * empty pack.
+ *
+ * @tparam I Positions expanded in pack order.
+ */
+template <std::size_t... I>
+struct PositionsList<SparseDetail::IndexPack<I...>> {
+  static constexpr std::size_t list[sizeof...(I) + 1] = {I..., 0};
+};
+template <std::size_t... I>
+constexpr std::size_t
+    PositionsList<SparseDetail::IndexPack<I...>>::list[sizeof...(I) + 1];
+template <typename Row, std::size_t Word>
+using StoredWord =
+    std::integral_constant<std::size_t,
+                           SparseDetail::csr_word<PositionsList<
+                               typename SparseDetail::RowIndices<Row>::type>>(
+                               0, SparseDetail::RowIndices<Row>::size, Word)>;
+/**
+ * @brief Expands the word for each canonical row in Rows order. Rows with
+ * identical flags share the same word calculation.
+ *
+ * @tparam Word Index of the requested group of output columns.
+ * @tparam Rows Canonical row types in input order.
+ * @tparam R Row-index pack accepted by the interface. Rows supplies the order.
+ */
+template <std::size_t Word, typename... Rows, std::size_t... R>
+struct PackedColumn<SparseAvailable<Rows...>, Word, IndexSequence<R...>> {
+  static constexpr std::size_t values[sizeof...(Rows) + 1] = {
+      StoredWord<Rows, Word>::value..., 0};
+};
+template <std::size_t Word, typename... Rows, std::size_t... R>
+constexpr std::size_t
+    PackedColumn<SparseAvailable<Rows...>, Word,
+                 IndexSequence<R...>>::values[sizeof...(Rows) + 1];
+
+/**
+ * @brief Combines right-hand row words for the available inner coordinates of
+ * a left-hand row.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam Word Descriptor holding the selected output word for each right-hand
+ *              row.
+ * @param row Zero-based logical row.
+ * @param begin First column in the interval.
+ * @param end One past the final column in the interval.
+ * @return The bitwise union of the right-hand row words selected by the
+ * interval.
+ */
+template <typename A, typename Word>
+constexpr std::size_t product_word(std::size_t row, std::size_t begin,
+                                   std::size_t end) {
+  return begin == end ? 0
+         : end - begin == 1
+             ? (A::lists[row][begin] ? Word::values[begin] : 0)
+             : product_word<A, Word>(row, begin, begin + (end - begin) / 2) |
+                   product_word<A, Word>(row, begin + (end - begin) / 2, end);
+}
+/**
+ * @brief Combines right-hand row words by reading only the left row's stored
+ * CSR indices.
+ *
+ * @tparam Indices CSR column-index descriptor.
+ * @tparam Word Descriptor holding the selected output word for each right-hand
+ *              row.
+ * @param begin First stored CSR slot of the left row.
+ * @param end One past the last CSR slot of the left row.
+ * @return The occupancy word contributed by the specified CSR span.
+ */
+template <typename Indices, typename Word>
+constexpr std::size_t stored_product_word(std::size_t begin, std::size_t end) {
+  return begin == end ? 0
+         : end - begin == 1
+             ? Word::values[Indices::list[begin]]
+             : stored_product_word<Indices, Word>(begin,
+                                                  begin + (end - begin) / 2) |
+                   stored_product_word<Indices, Word>(begin + (end - begin) / 2,
+                                                      end);
+}
+
+/**
+ * @brief Evaluates one word of a product row using the left operand's
+ * availability flags.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam Word Descriptor holding the selected output word for each right-hand
+ *              row.
+ */
+template <typename A, typename Word> struct WordProduct {
+  /**
+   * @brief Collects contributions from all inner coordinates in the specified
+   * left row.
+   *
+   * @param row Zero-based logical row.
+   * @return The requested word of the product's structural mask.
+   */
+  static constexpr std::size_t get(std::size_t row) {
+    return product_word<A, Word>(row, 0, A::row_size);
+  }
+};
+/**
+ * @brief Evaluates product words of a canonical left operand by traversing its
+ * stored column indices.
+ *
+ * @tparam Word Descriptor holding the selected output word for each right-hand
+ *              row.
+ * @tparam Rows Canonical row types in input order.
+ */
+template <typename Word, typename... Rows>
+struct WordProduct<SparseAvailable<Rows...>, Word> {
+  using Pattern = SparseAvailable<Rows...>;
+  using Indices = CSRIndicesFromSparseAvailable<Pattern>;
+  using Pointers = CSRPointersFromSparseAvailable<Pattern>;
+  /**
+   * @brief Restricts the word reduction to the stored CSR span of the given
+   * left row.
+   *
+   * @param row Zero-based logical row.
+   * @return The requested word of the product's structural mask.
+   */
+  static constexpr std::size_t get(std::size_t row) {
+    return stored_product_word<Indices, Word>(Pointers::list[row],
+                                              Pointers::list[row + 1]);
+  }
+};
+
+/**
+ * @brief Stores the occupancy words of a product row with a trailing zero for
+ * an empty pack.
+ *
+ * @tparam Words Occupancy words in increasing column order.
+ */
+template <std::size_t... Words> struct MaskWords {
+  static constexpr std::size_t values[sizeof...(Words) + 1] = {Words..., 0};
+};
+template <std::size_t... Words>
+constexpr std::size_t MaskWords<Words...>::values[sizeof...(Words) + 1];
+/**
+ * @brief Generates the word representation of one symbolic product row.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam Row Zero-based row index.
+ * @tparam Words Sequence of output word indices.
+ */
+template <typename A, typename B, std::size_t Row, typename Words>
+struct MakeProductWords;
+/**
+ * @brief Collects a WordProduct for each output word, using the corresponding
+ * right-hand row data.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam Row Zero-based row index.
+ * @tparam W Indices of output words to generate.
+ */
+template <typename A, typename B, std::size_t Row, std::size_t... W>
+struct MakeProductWords<A, B, Row, IndexSequence<W...>> {
+  using BRows = typename MakeBalancedIndexSequence<B::number_of_rows>::type;
+  using type =
+      MaskWords<WordProduct<A, PackedColumn<B, W, BRows>>::get(Row)...>;
+};
+/**
+ * @brief Converts packed occupancy words back into a canonical row of
+ * availability flags.
+ *
+ * @tparam Words Descriptor containing the packed output row.
+ * @tparam Columns Sequence of logical column indices.
+ */
+template <typename Words, typename Columns> struct ExpandMaskWords;
+/**
+ * @brief Reads the word and bit corresponding to each column and forms its
+ * ColumnAvailable row type.
+ *
+ * @tparam Words Descriptor containing the packed output row.
+ * @tparam C Zero-based column indices.
+ */
+template <typename Words, std::size_t... C>
+struct ExpandMaskWords<Words, IndexSequence<C...>> {
+  using type =
+      ColumnAvailable<((Words::values[C / SparseDetail::mask_word_bits] >>
+                        (C % SparseDetail::mask_word_bits)) &
+                       1u)...>;
+};
+
+/**
+ * @brief Selects coordinate-wise or word-wise evaluation of a symbolic product
+ * row.
+ *
+ * @tparam SparseAvailable_A Left operand's sparsity pattern.
+ * @tparam SparseAvailable_B Right operand's sparsity pattern.
+ * @tparam Row Zero-based row index.
+ * @tparam Columns Sequence of logical column indices.
+ * @tparam Packed Whether to reduce the symbolic product in machine-word
+ *                groups.
+ */
 template <typename SparseAvailable_A, typename SparseAvailable_B,
-          std::size_t Row, typename Columns>
+          std::size_t Row, typename Columns,
+          bool Packed = (SparseDetail::use_optimized_metadata &&
+                         SparseAvailable_A::row_size >= 64 &&
+                         SparseAvailable_B::row_size >= 64)>
 struct ProductRow;
 
+/**
+ * @brief Calculates a product row by checking the inner coordinates separately
+ * for each output column.
+ *
+ * @tparam SparseAvailable_A Left operand's sparsity pattern.
+ * @tparam SparseAvailable_B Right operand's sparsity pattern.
+ * @tparam Row Zero-based row index.
+ * @tparam Columns Sequence of logical column indices.
+ */
 template <typename SparseAvailable_A, typename SparseAvailable_B,
           std::size_t Row, std::size_t... Columns>
 struct ProductRow<SparseAvailable_A, SparseAvailable_B, Row,
-                  IndexSequence<Columns...>> {
+                  IndexSequence<Columns...>, false> {
   using type =
       ColumnAvailable<product_element<SparseAvailable_A, SparseAvailable_B>(
           Row, Columns, 0, SparseAvailable_A::row_size)...>;
+};
+
+/**
+ * @brief Calculates a wide product row one word at a time and expands the bits
+ * into column flags.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam Row Zero-based row index.
+ * @tparam C Zero-based column indices.
+ */
+template <typename A, typename B, std::size_t Row, std::size_t... C>
+struct ProductRow<A, B, Row, IndexSequence<C...>, true> {
+  using W =
+      typename MakeBalancedIndexSequence<(sizeof...(C) +
+                                          SparseDetail::mask_word_bits - 1) /
+                                         SparseDetail::mask_word_bits>::type;
+  using type =
+      typename ExpandMaskWords<typename MakeProductWords<A, B, Row, W>::type,
+                               IndexSequence<C...>>::type;
 };
 
 template <typename SparseAvailable_A, typename SparseAvailable_B, typename Rows>
@@ -3328,6 +5132,152 @@ struct Product<SparseAvailable_A, SparseAvailable_B, IndexSequence<Rows...>> {
       SparseAvailable<typename ProductRow<SparseAvailable_A, SparseAvailable_B,
                                           Rows, Columns>::type...>;
 };
+
+/**
+ * @brief Computes a product row using its ordinary row calculation when the
+ * number of contributing right-hand rows exceeds two.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam R Zero-based row index.
+ * @tparam Positions Stored columns in the selected left-hand row.
+ * @tparam RightRows Indexable list of right-hand row types.
+ * @tparam Columns Sequence of logical column indices.
+ */
+template <typename A, typename B, std::size_t R, typename Positions,
+          typename RightRows, typename Columns>
+struct ProductFromPositions : ProductRow<A, B, R, Columns> {};
+
+/**
+ * @brief Produces an empty product row when the left row has no stored
+ * positions.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam R Zero-based row index.
+ * @tparam RightRows Indexable list of right-hand row types.
+ * @tparam Columns Sequence of logical column indices.
+ */
+template <typename A, typename B, std::size_t R, typename RightRows,
+          typename Columns>
+struct ProductFromPositions<A, B, R, SparseDetail::IndexPack<>, RightRows,
+                            Columns> {
+  using type = typename SparseDetail::UniformRow<
+      false, typename SparseDetail::MakeIndexPack<B::row_size>::type>::type;
+};
+
+/**
+ * @brief Reuses the single contributing right-hand row as the product row.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam R Zero-based row index.
+ * @tparam I Index of the first contributing right-hand row.
+ * @tparam RightRows Indexable list of right-hand row types.
+ * @tparam Columns Sequence of logical column indices.
+ */
+template <typename A, typename B, std::size_t R, std::size_t I,
+          typename RightRows, typename Columns>
+struct ProductFromPositions<A, B, R, SparseDetail::IndexPack<I>, RightRows,
+                            Columns> {
+  using type = SparseDetail::TypeAt<I, RightRows>;
+};
+
+/**
+ * @brief Forms the union of the two right-hand rows selected by the left row.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam R Zero-based row index.
+ * @tparam I Index of the first contributing right-hand row.
+ * @tparam J Index of the second contributing right-hand row.
+ * @tparam RightRows Indexable list of right-hand row types.
+ * @tparam Columns Sequence of logical column indices.
+ */
+template <typename A, typename B, std::size_t R, std::size_t I, std::size_t J,
+          typename RightRows, typename Columns>
+struct ProductFromPositions<A, B, R, SparseDetail::IndexPack<I, J>, RightRows,
+                            Columns> {
+  using type = typename MatrixAddSubSparseAvailableHelper<
+      SparseDetail::TypeAt<I, RightRows>,
+      SparseDetail::TypeAt<J, RightRows>>::type;
+};
+
+/**
+ * @brief Checks whether a mask row is expressed as an explicit ColumnAvailable
+ * type.
+ *
+ * @tparam PatternRow Input row descriptor.
+ */
+template <typename PatternRow> struct IsCanonicalRow : std::false_type {};
+/**
+ * @brief Recognizes a row represented by a canonical pack of availability
+ * flags.
+ *
+ * @tparam Bits Availability flags of the row, in column order.
+ */
+template <bool... Bits>
+struct IsCanonicalRow<ColumnAvailable<Bits...>> : std::true_type {};
+
+/**
+ * @brief Uses the general symbolic product when right-hand row types cannot be
+ * reused.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam Rows Sequence of logical row indices.
+ * @tparam ReuseRows Whether the canonical row types can be reused.
+ */
+template <typename A, typename B, typename Rows, bool ReuseRows>
+struct ProductSelect : Product<A, B, Rows> {};
+
+/**
+ * @brief Selects the product-row type from each left row's stored positions
+ * and the indexed set of right-hand rows.
+ *
+ * @tparam A Canonical row types of the left operand.
+ * @tparam B Canonical row types of the right operand.
+ * @tparam R Row indices in expansion order.
+ */
+template <typename... A, typename... B, std::size_t... R>
+struct ProductSelect<SparseAvailable<A...>, SparseAvailable<B...>,
+                     IndexSequence<R...>, true> {
+  using Left = SparseAvailable<A...>;
+  using Right = SparseAvailable<B...>;
+  using RightRows = SparseDetail::IndexedTypeList<
+      typename SparseDetail::MakeIndexPack<sizeof...(B)>::type, B...>;
+  using Columns = typename MakeBalancedIndexSequence<Right::row_size>::type;
+  using type = SparseAvailable<typename ProductFromPositions<
+      Left, Right, R, typename SparseDetail::RowIndices<A>::type, RightRows,
+      Columns>::type...>;
+};
+
+/**
+ * @brief Computes the symbolic product through the original Product
+ * implementation for general descriptors.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam Rows Sequence of logical row indices.
+ */
+template <typename A, typename B, typename Rows>
+struct OptimizedProduct : Product<A, B, Rows> {};
+/**
+ * @brief Enables right-hand row reuse for sufficiently large operands with
+ * canonical row types.
+ *
+ * @tparam A Canonical row types of the left operand.
+ * @tparam B Canonical row types of the right operand.
+ * @tparam Rows Sequence of logical row indices.
+ */
+template <typename... A, typename... B, typename Rows>
+struct OptimizedProduct<SparseAvailable<A...>, SparseAvailable<B...>, Rows>
+    : ProductSelect<SparseAvailable<A...>, SparseAvailable<B...>, Rows,
+                    ((SparseAvailable<A...>::row_size >= 64 ||
+                      sizeof...(A) >= 64) &&
+                     SparseAvailable<B...>::row_size >= 64 &&
+                     SparseDetail::All<IsCanonicalRow<A>::value...>::value &&
+                     SparseDetail::All<IsCanonicalRow<B>::value...>::value)> {};
 
 template <typename SparseAvailable_In, std::size_t Row, typename Columns>
 struct TransposeRow;
@@ -3354,6 +5304,228 @@ struct Transpose<SparseAvailable_In, IndexSequence<Rows...>> {
       typename TransposeRow<SparseAvailable_In, Rows, Columns>::type...>;
 };
 
+/**
+ * @brief Transposes a general mask by constructing one output row per input
+ * column.
+ *
+ * @tparam P Input sparsity pattern.
+ * @tparam Diagonal Whether the mask is structurally diagonal.
+ */
+template <typename P, bool Diagonal>
+struct TransposeRows
+    : Transpose<P, typename MakeBalancedIndexSequence<P::row_size>::type> {};
+/**
+ * @brief Reuses a canonical diagonal pattern as its own transpose.
+ *
+ * @tparam P Input sparsity pattern.
+ */
+template <typename P> struct TransposeRows<P, true> {
+  using type = P;
+};
+
+/** @brief Cache one occupancy word across its output rows. Empty CSR's sentinel
+ * is excluded. */
+template <typename I, std::size_t Count, std::size_t Word>
+using OccupiedColumns =
+    std::integral_constant<std::size_t,
+                           SparseDetail::csr_word<I>(0, Count, Word)>;
+
+/**
+ * @brief Computes transpose rows directly when the input has enough stored
+ * entries to justify visiting every output row.
+ *
+ * @tparam P Input sparsity pattern.
+ * @tparam Rows Sequence of logical row indices.
+ * @tparam Count Number of stored entries in the input pattern.
+ * @tparam MostlyEmpty Whether the stored-entry count is at most half the input
+ *                     width.
+ */
+template <typename P, typename Rows, std::size_t Count,
+          bool MostlyEmpty = (Count <= P::row_size / 2)>
+struct TransposeSparseColumns : Transpose<P, Rows> {};
+/**
+ * @brief Tests occupancy words to substitute a shared empty row for each
+ * entirely empty input column.
+ *
+ * @tparam P Input sparsity pattern.
+ * @tparam R Row indices in expansion order.
+ * @tparam Count Number of stored entries in the input pattern.
+ */
+template <typename P, std::size_t... R, std::size_t Count>
+struct TransposeSparseColumns<P, IndexSequence<R...>, Count, true> {
+  using I = CSRIndicesFromSparseAvailable<P>;
+  using Columns = typename MakeBalancedIndexSequence<P::number_of_rows>::type;
+  using Empty = SparseDetail::UniformRow<
+      false, typename SparseDetail::MakeIndexPack<P::number_of_rows>::type>;
+  template <std::size_t Rn>
+  using Row = typename std::conditional<
+      ((OccupiedColumns<I, Count, Rn / SparseDetail::mask_word_bits>::value >>
+        (Rn % SparseDetail::mask_word_bits)) &
+       1u) != 0,
+      TransposeRow<P, Rn, Columns>, Empty>::type;
+  using type = SparseAvailable<typename Row<R>::type...>;
+};
+
+/**
+ * @brief Builds ordinary transpose rows for a canonical pattern below the size
+ * threshold.
+ *
+ * @tparam P Input sparsity pattern.
+ * @tparam Large Whether the shape selects the large-matrix generator.
+ */
+template <typename P, bool Large>
+struct TransposeCanonical
+    : Transpose<P, typename MakeBalancedIndexSequence<P::row_size>::type> {};
+/**
+ * @brief Counts the stored entries of a large canonical mask to select the
+ * sparse-column transpose.
+ *
+ * @tparam C Canonical row types of the input mask.
+ */
+template <typename... C>
+struct TransposeCanonical<SparseAvailable<C...>, true> {
+  using P = SparseAvailable<C...>;
+  using Counts =
+      SparseDetail::RowCounts<SparseDetail::count_nonzero<C>(0, C::size)...>;
+  using type = typename TransposeSparseColumns<
+      P, typename MakeBalancedIndexSequence<P::row_size>::type,
+      SparseDetail::sum_row_counts<Counts>(0, sizeof...(C))>::type;
+};
+/**
+ * @brief Selects the appropriate transpose implementation for an explicit,
+ * nondiagonal row pack.
+ *
+ * @tparam C Canonical row types of the input mask.
+ */
+template <typename... C>
+struct TransposeRows<SparseAvailable<C...>, false>
+    : TransposeCanonical<SparseAvailable<C...>,
+                         (sizeof...(C) >= 64 &&
+                          SparseAvailable<C...>::row_size >= 64)> {};
+/**
+ * @brief Selects diagonal or general transpose generation for a pattern
+ * without the full-storage shortcut.
+ *
+ * @tparam P Input sparsity pattern.
+ * @tparam Full Whether the full-storage shortcut applies.
+ */
+template <typename P, bool Full = SparseDetail::HasLongFullStorage<P>::value>
+struct SelectTranspose
+    : TransposeRows<P, SparseDetail::IsCanonicalDiagonal<P>::value> {};
+/**
+ * @brief Swaps the dimensions of a full pattern and preserves uniform
+ * availability.
+ *
+ * @tparam P Input sparsity pattern.
+ */
+template <typename P> struct SelectTranspose<P, true> {
+  using type =
+      SparseDetail::UniformPattern<P::row_size, P::number_of_rows, true>;
+};
+/**
+ * @brief Obtains the transposed sparsity type from the recognized input
+ * structure.
+ *
+ * @tparam P Input sparsity pattern.
+ */
+template <typename P> struct TransposeType : SelectTranspose<P> {};
+
+/**
+ * @brief Transposes a uniform descriptor by swapping its dimensions and
+ * retaining its flag.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam V Availability flag shared by all positions.
+ */
+template <std::size_t M, std::size_t N, bool V>
+struct TransposeType<SparseDetail::LongUniformMask<M, N, V>> {
+  using type = SparseDetail::UniformPattern<N, M, V>;
+};
+
+/**
+ * @brief Computes a general symbolic product when neither a structural
+ * identity nor a full pattern determines the answer.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam LeftDiagonal Whether the left operand has a canonical diagonal mask.
+ * @tparam RightDiagonal Whether the right operand has a canonical diagonal
+ *                       mask.
+ * @tparam Full Whether the full-storage shortcut applies.
+ */
+template <typename A, typename B, bool LeftDiagonal, bool RightDiagonal,
+          bool Full>
+struct KnownProduct
+    : OptimizedProduct<
+          A, B, typename MakeBalancedIndexSequence<A::number_of_rows>::type> {};
+/**
+ * @brief Reuses the right operand's pattern when the left operand is
+ * structurally diagonal.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam RightDiagonal Whether the right operand has a canonical diagonal
+ *                       mask.
+ * @tparam Full Whether the full-storage shortcut applies.
+ */
+template <typename A, typename B, bool RightDiagonal, bool Full>
+struct KnownProduct<A, B, true, RightDiagonal, Full> {
+  using type = B;
+};
+/**
+ * @brief Reuses the left operand's pattern when the right operand is
+ * structurally diagonal.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam Full Whether the full-storage shortcut applies.
+ */
+template <typename A, typename B, bool Full>
+struct KnownProduct<A, B, false, true, Full> {
+  using type = A;
+};
+/**
+ * @brief Builds the full output mask directly when both operands have full
+ * storage.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ */
+template <typename A, typename B>
+struct KnownProduct<A, B, false, false, true> {
+  using type =
+      SparseDetail::UniformPattern<A::number_of_rows, B::row_size, true>;
+};
+/**
+ * @brief Selects the product mask from the diagonal and full-storage
+ * properties of the inputs.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ */
+template <typename A, typename B>
+struct ProductType
+    : KnownProduct<A, B, SparseDetail::IsCanonicalDiagonal<A>::value,
+                   SparseDetail::IsCanonicalDiagonal<B>::value,
+                   (SparseDetail::HasLongFullStorage<A>::value &&
+                    SparseDetail::HasLongFullStorage<B>::value)> {};
+/**
+ * @brief Computes the product of two uniform masks from their flags and shared
+ * dimension, including an empty inner dimension.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Shared inner dimension of the two operands.
+ * @tparam K Number of columns in the right operand.
+ * @tparam A Uniform availability flag of the left mask.
+ * @tparam B Uniform availability flag of the right mask.
+ */
+template <std::size_t M, std::size_t N, std::size_t K, bool A, bool B>
+struct ProductType<SparseDetail::LongUniformMask<M, N, A>,
+                   SparseDetail::LongUniformMask<N, K, B>> {
+  using type = SparseDetail::UniformPattern<M, K, (A && B && N != 0)>;
+};
+
 } // namespace SparseMetadata
 
 } // namespace TemplatesOperation
@@ -3372,12 +5544,19 @@ struct Transpose<SparseAvailable_In, IndexSequence<Rows...>> {
  * The resulting type is a SparseAvailable type containing the result of the
  * multiplication for each column.
  */
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename SparseAvailable_A, typename SparseAvailable_B>
 using SparseAvailableMatrixMultiply =
     typename TemplatesOperation::SparseMetadata::Product<
         SparseAvailable_A, SparseAvailable_B,
         typename TemplatesOperation::SparseMetadata::MakeBalancedIndexSequence<
             SparseAvailable_A::number_of_rows>::type>::type;
+#else
+template <typename SparseAvailable_A, typename SparseAvailable_B>
+using SparseAvailableMatrixMultiply =
+    typename TemplatesOperation::SparseMetadata::ProductType<
+        SparseAvailable_A, SparseAvailable_B>::type;
+#endif
 
 /* SparseAvailable Multiply Transpose
  * (SparseAvailable_BT will be calculated as transpose) */
@@ -3569,12 +5748,19 @@ using SparseAvailableMatrixMultiplyTranspose =
  *
  * @tparam SparseAvailable The pattern to transpose.
  */
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <typename SparseAvailable>
 using SparseAvailableTranspose =
     typename TemplatesOperation::SparseMetadata::Transpose<
         SparseAvailable,
         typename TemplatesOperation::SparseMetadata::MakeBalancedIndexSequence<
             SparseAvailable::row_size>::type>::type;
+#else
+template <typename SparseAvailable>
+using SparseAvailableTranspose =
+    typename TemplatesOperation::SparseMetadata::TransposeType<
+        SparseAvailable>::type;
+#endif
 
 /* Check SparseAvailable is valid or not */
 
@@ -3643,6 +5829,18 @@ struct Validate<SparseAvailable<First, Rest...>> {
       IndexedTypeList<typename MakeIndexPack<sizeof...(Rest) + 1>::type, First,
                       Rest...>;
   using type = SparseAvailable<TypeAt<sizeof...(Rest), Rows>>;
+};
+
+/**
+ * @brief Returns a one-row uniform mask with the input width and flag.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam V Availability flag shared by all positions.
+ */
+template <std::size_t M, std::size_t N, bool V>
+struct Validate<LongUniformMask<M, N, V>> {
+  using type = UniformPattern<1, N, V>;
 };
 
 } // namespace SparseDetail
@@ -3741,26 +5939,272 @@ using RowAvailable =
         TemplatesOperation::GenerateIndexedRowTrueColumnAvailable<(M - 1),
                                                                   Index>>::type;
 
+namespace TemplatesOperation {
+namespace SparseDetail {
 /**
- * @brief A template alias to perform matrix multiplication of a SparseAvailable
- * type with a RowAvailable type.
+ * @brief Builds a one-column sparse mask from a column of a sparsity pattern.
  *
- * This alias uses the TemplatesOperation::SparseAvailableMatrixMultiply to
- * generate a type representing the result of multiplying a SparseAvailable type
- * with a RowAvailable type.
- *
- * @tparam SparseAvailable The SparseAvailable type to be multiplied.
- * @tparam M The total number of rows in the RowAvailable type.
- * @tparam Index The index of the column to be set to true in the RowAvailable
- * type.
- *
- * The resulting type is a SparseAvailable type containing the result of the
- * multiplication for each column, where the specified row index in the
- * RowAvailable type is set to true.
+ * @tparam Pattern Input sparsity pattern.
+ * @tparam Index Zero-based logical column to extract.
+ * @tparam Rows Sequence of logical row indices.
  */
+template <typename Pattern, std::size_t Index, typename Rows>
+struct ExtractColumn;
+/**
+ * @brief Emits the chosen column flag for each input row. An index outside
+ * the input width produces a column of false flags.
+ *
+ * @tparam Pattern Input sparsity pattern.
+ * @tparam Index Zero-based logical column to extract.
+ * @tparam R Row indices in expansion order.
+ */
+template <typename Pattern, std::size_t Index, std::size_t... R>
+struct ExtractColumn<Pattern, Index, IndexPack<R...>> {
+  using type = SparseAvailable<ColumnAvailable<(Index < Pattern::row_size &&
+                                                Pattern::lists[R][Index])>...>;
+};
+
+/**
+ * @brief Selects every row of the input pattern when extracting the requested
+ * column.
+ *
+ * @tparam Pattern Input sparsity pattern.
+ * @tparam Index Zero-based logical column to extract.
+ */
+template <typename Pattern, std::size_t Index>
+struct ExtractColumnType
+    : ExtractColumn<Pattern, Index,
+                    typename MakeIndexPack<Pattern::number_of_rows>::type> {};
+/**
+ * @brief Produces a one-column mask with the input flag when Index is within
+ * the input width, or a column of false flags otherwise.
+ *
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam V Availability flag shared by all positions.
+ * @tparam Index Zero-based logical column to extract.
+ */
+template <std::size_t M, std::size_t N, bool V, std::size_t Index>
+struct ExtractColumnType<LongUniformMask<M, N, V>, Index> {
+  using type = UniformPattern<M, 1, (V && Index < N)>;
+};
+} // namespace SparseDetail
+} // namespace TemplatesOperation
+
+/** @brief Availability of the selected column as an M-by-one sparse matrix. */
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
 template <std::size_t M, typename SparseAvailable, std::size_t Index>
 using SparseAvailableGetRow =
     SparseAvailableMatrixMultiply<SparseAvailable, RowAvailable<M, Index>>;
+#else
+template <std::size_t M, typename SparseAvailable, std::size_t Index>
+using SparseAvailableGetRow =
+    typename TemplatesOperation::SparseDetail::ExtractColumnType<
+        SparseAvailable, Index>::type;
+#endif
+
+namespace TemplatesOperation {
+namespace SparseDetail {
+/**
+ * @brief Reuses the compact triangle described by its CSR column type when
+ * the pointer type and full column pack match that triangle.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam Rows Row-index pack accepted by the interface. M gives the height.
+ */
+template <bool Upper, std::size_t M, std::size_t N, std::size_t... Rows>
+struct CSRMask<TriangleIndices<Upper, M, N>,
+               typename SparsePointers<TrianglePattern<Upper, M, N>>::type,
+               typename MakeIndexPack<N>::type, IndexPack<Rows...>> {
+  using type = TrianglePattern<Upper, M, N>;
+};
+
+/**
+ * @brief Returns the canonical last row of a compact triangle for
+ * sparse-pattern validation.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <bool Upper, std::size_t M, std::size_t N>
+struct Validate<TrianglePattern<Upper, M, N>> {
+  using Row = typename TriangleMaskRow<Upper, M - 1,
+                                       typename MakeIndexPack<N>::type>::type;
+  using type = SparseAvailable<Row>;
+};
+} // namespace SparseDetail
+
+/**
+ * @brief Computes the union of a triangular mask and a general mask for
+ * addition or subtraction.
+ *
+ * @tparam Triangle Compact triangular sparsity pattern.
+ * @tparam Pattern Input sparsity pattern.
+ * @tparam Diagonal Whether the mask is structurally diagonal.
+ */
+template <typename Triangle, typename Pattern,
+          bool Diagonal = SparseDetail::IsCanonicalDiagonal<Pattern>::value>
+struct TriangleUnion
+    : MatrixAddSubSparseAvailableHelper<typename CanonicalMask<Triangle>::type,
+                                        Pattern> {};
+/**
+ * @brief Reuses the triangular mask when the other operand contributes only
+ * diagonal positions.
+ *
+ * @tparam Triangle Compact triangular sparsity pattern.
+ * @tparam Pattern Input sparsity pattern.
+ */
+template <typename Triangle, typename Pattern>
+struct TriangleUnion<Triangle, Pattern, true> {
+  using type = Triangle;
+};
+
+/**
+ * @brief Selects the union of a compact triangular left operand and a
+ * canonical right operand.
+ *
+ * @tparam U True for an upper-triangular operand and false for a
+ *           lower-triangular operand.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam Rows Canonical row types in input order.
+ */
+template <bool U, std::size_t M, std::size_t N, typename... Rows>
+struct MatrixAddSubSparseAvailableHelper<SparseDetail::TrianglePattern<U, M, N>,
+                                         SparseAvailable<Rows...>>
+    : TriangleUnion<SparseDetail::TrianglePattern<U, M, N>,
+                    SparseAvailable<Rows...>> {};
+/**
+ * @brief Selects the union of a canonical left operand and a compact
+ * triangular right operand.
+ *
+ * @tparam U True for an upper-triangular operand and false for a
+ *           lower-triangular operand.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam Rows Canonical row types in input order.
+ */
+template <bool U, std::size_t M, std::size_t N, typename... Rows>
+struct MatrixAddSubSparseAvailableHelper<SparseAvailable<Rows...>,
+                                         SparseDetail::TrianglePattern<U, M, N>>
+    : TriangleUnion<SparseDetail::TrianglePattern<U, M, N>,
+                    SparseAvailable<Rows...>> {};
+
+/**
+ * @brief Preserves the triangular mask for matching orientations and returns a
+ * full mask for opposite orientations.
+ *
+ * @tparam U Orientation of the left triangle, true for upper triangular.
+ * @tparam V Orientation of the right triangle, true for upper triangular.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <bool U, bool V, std::size_t M, std::size_t N>
+struct MatrixAddSubSparseAvailableHelper<
+    SparseDetail::TrianglePattern<U, M, N>,
+    SparseDetail::TrianglePattern<V, M, N>> {
+  using type = typename std::conditional<
+      U == V, SparseDetail::TrianglePattern<U, M, N>,
+      SparseDetail::LongUniformMask<M, N, true>>::type;
+};
+namespace SparseMetadata {
+/**
+ * @brief Transposes a compact triangle by exchanging its dimensions and
+ * reversing its orientation.
+ *
+ * @tparam Upper True for an upper triangle and false for a lower triangle.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ */
+template <bool Upper, std::size_t M, std::size_t N>
+struct TransposeType<SparseDetail::TrianglePattern<Upper, M, N>> {
+  using type = SparseDetail::TrianglePattern<!Upper, N, M>;
+};
+/**
+ * @brief Computes the product mask for the requested output rows when the
+ * operand paired with the triangle has a general sparsity pattern.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam Rows Sequence of logical row indices.
+ * @tparam Triangle Compact triangular sparsity pattern.
+ * @tparam Diagonal Whether the mask is structurally diagonal.
+ */
+template <typename A, typename B, typename Rows, typename Triangle,
+          bool Diagonal>
+struct TriangleProduct : Product<A, B, Rows> {};
+/**
+ * @brief Reuses the triangular operand's mask in a product with a structural
+ * identity.
+ *
+ * @tparam A Left operand's sparsity pattern.
+ * @tparam B Right operand's sparsity pattern.
+ * @tparam Rows Sequence of logical row indices.
+ * @tparam Triangle Compact triangular sparsity pattern.
+ */
+template <typename A, typename B, typename Rows, typename Triangle>
+struct TriangleProduct<A, B, Rows, Triangle, true> {
+  using type = Triangle;
+};
+/**
+ * @brief Selects the symbolic product for a compact triangular left operand
+ * and a canonical right operand.
+ *
+ * @tparam U True for an upper-triangular operand and false for a
+ *           lower-triangular operand.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam B Row types of the canonical right operand.
+ * @tparam Rows Sequence of logical row indices.
+ */
+template <bool U, std::size_t M, std::size_t N, typename... B, typename Rows>
+struct OptimizedProduct<SparseDetail::TrianglePattern<U, M, N>,
+                        SparseAvailable<B...>, Rows>
+    : TriangleProduct<
+          SparseDetail::TrianglePattern<U, M, N>, SparseAvailable<B...>, Rows,
+          SparseDetail::TrianglePattern<U, M, N>,
+          SparseDetail::IsCanonicalDiagonal<SparseAvailable<B...>>::value> {};
+/**
+ * @brief Selects the symbolic product for a canonical left operand and a
+ * compact triangular right operand.
+ *
+ * @tparam U True for an upper-triangular operand and false for a
+ *           lower-triangular operand.
+ * @tparam M Number of rows in the input mask.
+ * @tparam N Number of columns in the input mask.
+ * @tparam A Row types of the canonical left operand.
+ * @tparam Rows Sequence of logical row indices.
+ */
+template <bool U, std::size_t M, std::size_t N, typename... A, typename Rows>
+struct OptimizedProduct<SparseAvailable<A...>,
+                        SparseDetail::TrianglePattern<U, M, N>, Rows>
+    : TriangleProduct<
+          SparseAvailable<A...>, SparseDetail::TrianglePattern<U, M, N>, Rows,
+          SparseDetail::TrianglePattern<U, M, N>,
+          SparseDetail::IsCanonicalDiagonal<SparseAvailable<A...>>::value> {};
+
+/**
+ * @brief Forms the symbolic product of two square triangles. Equal
+ * orientations preserve the triangle, and opposite orientations cover the full
+ * square.
+ *
+ * @tparam U Orientation of the left triangle, true for upper triangular.
+ * @tparam V Orientation of the right triangle, true for upper triangular.
+ * @tparam N Common order of the two square triangles.
+ * @tparam Rows Sequence of logical row indices.
+ */
+template <bool U, bool V, std::size_t N, class Rows>
+struct OptimizedProduct<SparseDetail::TrianglePattern<U, N, N>,
+                        SparseDetail::TrianglePattern<V, N, N>, Rows> {
+  using type = typename std::conditional<
+      U == V, SparseDetail::TrianglePattern<U, N, N>,
+      SparseDetail::LongUniformMask<N, N, true>>::type;
+};
+} // namespace SparseMetadata
+} // namespace TemplatesOperation
 
 } // namespace Matrix
 } // namespace Base

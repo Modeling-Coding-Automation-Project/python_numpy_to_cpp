@@ -324,7 +324,32 @@ void CheckBaseMatrix<T>::check_dense_product_order(void) {
                   UseArithmeticPack<float, 1, 1, 9>::value &&
                   UseArithmeticPack<float, 1, 1, 0>::value,
                   "A large or empty axis uses the bounded pack kernel.");
+    using IndexRange::UseElementwisePack;
+    static_assert(!UseElementwisePack<float, 140, 1>::value &&
+                  !UseElementwisePack<float, 1, 256>::value &&
+                  !UseElementwisePack<float, 2, 32>::value &&
+                  UseElementwisePack<float, 257, 1>::value &&
+                  UseElementwisePack<float, 5, 13>::value &&
+                  UseElementwisePack<float, 2, 0>::value &&
+                  UseElementwisePack<double, 2, 10>::value,
+                  "Only bounded nonempty float shapes use coordinate elementwise operations.");
 #endif
+
+    Matrix<T, 2, 10> horizon, increments;
+    horizon(1, 9) = T(7);
+    increments(1, 9) = T(3);
+    const auto horizon_sum = horizon + increments;
+    tester.expect_near(horizon_sum(1, 9), T(10), T(0),
+        "check elementwise addition at the end of a control horizon.");
+    MatrixSubMatrix::compute(horizon, increments, horizon);
+    tester.expect_near(horizon(1, 9), T(4), T(0),
+        "check elementwise subtraction with an aliased output.");
+    Matrix<T, 140, 1> primal;
+    primal(139, 0) = T(0);
+    const auto negated_primal = -primal;
+    const T negative_zero_tail = -T(0);
+    tester.expect_near(T(std::memcmp(&negated_primal(139, 0), &negative_zero_tail, sizeof(T)) == 0),
+        T(1), T(0), "check signed zero at the end of a long column.");
 
     // Each EKF-sized dot product loses its second term to rounding before
     // the first and third terms cancel. Power-of-two factors scale exactly.
@@ -2055,6 +2080,36 @@ void CheckBaseMatrix<T>::check_triangular_matrix(void) {
     using namespace Base::Matrix;
 
     MCAPTester<T> tester;
+
+#ifdef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
+    // Exercise the recursive CSR construction on a small rectangular factor.
+    constexpr std::size_t rows = 5, cols = 3;
+    static_assert(!IndexRange::UseSharedTraversal<500, 500>::value,
+                  "Large dimensions must also select conventional traversal.");
+#else
+    // Cross the compact triangular mask threshold in the default build.
+    constexpr std::size_t rows = 257, cols = 128;
+#endif
+    using Upper = UpperTriangularAvailable<rows, cols>;
+    using Lower = LowerTriangularAvailable<cols, rows>;
+    using Columns = CSRIndicesFromSparseAvailable<Upper>;
+    using Offsets = CSRPointersFromSparseAvailable<Upper>;
+    static_assert(Upper::lists[1][1] && !Upper::lists[1][0] &&
+                  !Upper::lists[cols][cols - 1] && Lower::lists[cols - 1][cols - 1] &&
+                  !Lower::lists[0][1], "Rectangular triangular masks retain their boundaries.");
+    static_assert(Columns::list[Offsets::list[1]] == 1 &&
+                  Columns::list[Offsets::list[2] - 1] == cols - 1 &&
+                  Offsets::list[cols] == Offsets::list[rows] &&
+                  std::is_same<SparseAvailableTranspose<Upper>, Lower>::value,
+                  "Empty trailing rows and transpose retain their CSR coordinates.");
+    const std::size_t* raw_columns = Columns::list;
+    bool exact_columns = true;
+    for (std::size_t row = 0; row < cols; ++row) {
+        for (std::size_t slot = Offsets::list[row]; slot < Offsets::list[row + 1]; ++slot) {
+            exact_columns = exact_columns && raw_columns[slot] == row + slot - Offsets::list[row];
+        }
+    }
+    tester.expect_near(T(exact_columns), T(1), T(0), "check contiguous triangular CSR column indices.");
 
     constexpr T NEAR_LIMIT_STRICT = std::is_same<T, double>::value ? T(1.0e-5) : T(1.0e-3);
     //const T NEAR_LIMIT_SOFT = 1.0e-2F;

@@ -240,11 +240,40 @@ public:
     }
   };
 
+  /**
+   * @brief Fills the stored values of a compiled sparse matrix.
+   */
+  struct SharedFill {
+    /**
+     * @brief Assigns the same value to every occupied CSR slot in descending
+     * storage order.
+     *
+     * @tparam U Element type.
+     * @tparam O Number of output rows.
+     * @tparam P Number of output columns.
+     * @tparam CI CSR column-index type.
+     * @tparam CP CSR row-pointer type.
+     * @param out Sparse matrix whose stored values are filled.
+     * @param value Value assigned to each stored element.
+     */
+    template <typename U, std::size_t O, std::size_t P, typename CI,
+              typename CP>
+    static void compute(CompiledSparseMatrix<U, O, P, CI, CP> &out,
+                        const U &value) {
+      IndexRange::apply<CP::list[O]>(
+          [&](std::size_t i) { out.values[CP::list[O] - 1 - i] = value; });
+    }
+  };
+
   template <typename U, std::size_t O, std::size_t P, typename CI, typename CP>
   static inline void
   COMPILED_SPARSE_MATRIX_FULL(CompiledSparseMatrix<U, O, P, CI, CP> &Full,
                               const U &value) {
-    SparseMatrixFull<U, O, P, CI, CP, CP::list[O] - 1>::compute(Full, value);
+    using Kernel = typename std::conditional<
+        CP::list[O] == 0 || (IndexRange::UsePack<U>::value &&
+                             (O >= 256 || P >= 256 || CP::list[O] >= 512)),
+        SharedFill, SparseMatrixFull<U, O, P, CI, CP, CP::list[O] - 1>>::type;
+    Kernel::compute(Full, value);
   }
 
   static inline CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers>
@@ -368,6 +397,36 @@ public:
 
 /* Output dense matrix */
 namespace OutputDenseMatrix {
+
+/**
+ * @brief Scatters stored CSR entries into a dense destination.
+ */
+struct Shared {
+  /**
+   * @brief Visits rows in reverse order and slots in ascending order, so the
+   * last stored entry for a repeated column supplies its value.
+   *
+   * @tparam T Scalar type of the matrix or vector elements.
+   * @tparam M Number of rows.
+   * @tparam N Number of columns.
+   * @tparam I CSR column-index type.
+   * @tparam P CSR row-pointer type.
+   * @param a Sparse input matrix.
+   * @param out Dense destination, initially zero for a full sparse-to-dense
+   * conversion.
+   */
+  template <typename T, std::size_t M, std::size_t N, typename I, typename P>
+  static void compute(const CompiledSparseMatrix<T, M, N, I, P> &a,
+                      Matrix<T, M, N> &out) {
+    IndexRange::apply<M>([&](std::size_t i) {
+      const auto row = M - 1 - i;
+      IndexRange::apply_span<P::list[M]>(
+          P::list[row], P::list[row + 1] - P::list[row], [&](std::size_t slot) {
+            out.data[I::list[slot]][row] = a.values[slot];
+          });
+    });
+  }
+};
 
 // Start < End (Core)
 template <typename T, std::size_t M, std::size_t N, typename CSRIndices,
@@ -533,7 +592,10 @@ inline void
 compute(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &mat,
         Matrix<T, M, N> &result) {
 
-  Column<T, M, N, CSRIndices, CSRPointers, M - 1>::compute(mat, result);
+  using Kernel = typename std::conditional<
+      IndexRange::UsePack<T>::value && (M >= 256 || N >= 256), Shared,
+      Column<T, M, N, CSRIndices, CSRPointers, M - 1>>::type;
+  Kernel::compute(mat, result);
 }
 
 } // namespace OutputDenseMatrix
@@ -2147,6 +2209,30 @@ inline auto output_matrix_transpose(
 /* Convert Real Matrix to Complex Matrix */
 namespace ConvertRealSparseMatrixToComplex {
 
+/**
+ * @brief Copies real CSR values into complex storage.
+ *
+ * @tparam Count Number of occupied CSR slots, visited from last to first.
+ */
+template <std::size_t Count> struct Shared {
+  /**
+   * @brief Writes each real value into the real component at the same CSR
+   * offset.
+   *
+   * @tparam From Type of the source sparse matrix.
+   * @tparam To Type of the output sparse matrix with matching CSR storage.
+   * @param a Input matrix supplying the stored values.
+   * @param out Destination matrix with the same sparsity pattern.
+   */
+  template <typename From, typename To>
+  static void compute(const From &a, To &out) {
+    IndexRange::apply<Count>([&](std::size_t k) {
+      const auto i = Count - 1 - k;
+      out.values[i].real = a.values[i];
+    });
+  }
+};
+
 /* Helper struct for unrolling the loop */
 template <typename T, std::size_t M, std::size_t N, typename CSRIndices,
           typename CSRPointers, std::size_t I>
@@ -2233,8 +2319,12 @@ inline void compute(
     CompiledSparseMatrix<Complex<T>, M, N, CSRIndices, CSRPointers>
         &To_matrix) {
 
-  Loop<T, M, N, CSRIndices, CSRPointers, CSRPointers::list[M]>::compute(
-      From_matrix, To_matrix);
+  using Kernel = typename std::conditional<
+      IndexRange::UsePack<T>::value &&
+          (M >= 256 || N >= 256 || CSRPointers::list[M] >= 512),
+      Shared<CSRPointers::list[M]>,
+      Loop<T, M, N, CSRIndices, CSRPointers, CSRPointers::list[M]>>::type;
+  Kernel::compute(From_matrix, To_matrix);
 }
 
 } // namespace ConvertRealSparseMatrixToComplex
@@ -2282,6 +2372,30 @@ convert_matrix_real_to_complex(
 
 /* Get Real Matrix from Complex Matrix */
 namespace GetRealSparseMatrixFromComplex {
+
+/**
+ * @brief Extracts the real components of a sparse complex matrix.
+ *
+ * @tparam Count Number of occupied CSR slots, visited from last to first.
+ */
+template <std::size_t Count> struct Shared {
+  /**
+   * @brief Writes the real component of each stored complex value into the
+   * matching real-valued CSR slot.
+   *
+   * @tparam From Type of the source sparse matrix.
+   * @tparam To Type of the output sparse matrix with matching CSR storage.
+   * @param a Input matrix supplying the stored values.
+   * @param out Destination matrix with the same sparsity pattern.
+   */
+  template <typename From, typename To>
+  static void compute(const From &a, To &out) {
+    IndexRange::apply<Count>([&](std::size_t k) {
+      const auto i = Count - 1 - k;
+      out.values[i] = a.values[i].real;
+    });
+  }
+};
 
 /* Helper struct for unrolling the loop */
 template <typename T, std::size_t M, std::size_t N, typename CSRIndices,
@@ -2369,8 +2483,12 @@ compute(const CompiledSparseMatrix<Complex<T>, M, N, CSRIndices, CSRPointers>
             &From_matrix,
         CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &To_matrix) {
 
-  Loop<T, M, N, CSRIndices, CSRPointers, CSRPointers::list[M]>::compute(
-      From_matrix, To_matrix);
+  using Kernel = typename std::conditional<
+      IndexRange::UsePack<T>::value &&
+          (M >= 256 || N >= 256 || CSRPointers::list[M] >= 512),
+      Shared<CSRPointers::list[M]>,
+      Loop<T, M, N, CSRIndices, CSRPointers, CSRPointers::list[M]>>::type;
+  Kernel::compute(From_matrix, To_matrix);
 }
 
 } // namespace GetRealSparseMatrixFromComplex
@@ -2418,6 +2536,30 @@ get_real_matrix_from_complex_matrix(
 
 /* Get Imag Matrix from Complex Matrix */
 namespace GetImagSparseMatrixFromComplex {
+
+/**
+ * @brief Extracts the imaginary components of a sparse complex matrix.
+ *
+ * @tparam Count Number of occupied CSR slots, visited from last to first.
+ */
+template <std::size_t Count> struct Shared {
+  /**
+   * @brief Writes the imaginary component of each stored complex value into the
+   * matching real-valued CSR slot.
+   *
+   * @tparam From Type of the source sparse matrix.
+   * @tparam To Type of the output sparse matrix with matching CSR storage.
+   * @param a Input matrix supplying the stored values.
+   * @param out Destination matrix with the same sparsity pattern.
+   */
+  template <typename From, typename To>
+  static void compute(const From &a, To &out) {
+    IndexRange::apply<Count>([&](std::size_t k) {
+      const auto i = Count - 1 - k;
+      out.values[i] = a.values[i].imag;
+    });
+  }
+};
 
 /* Helper struct for unrolling the loop */
 template <typename T, std::size_t M, std::size_t N, typename CSRIndices,
@@ -2508,8 +2650,12 @@ compute(const CompiledSparseMatrix<Complex<T>, M, N, CSRIndices, CSRPointers>
             &From_matrix,
         CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &To_matrix) {
 
-  Loop<T, M, N, CSRIndices, CSRPointers, CSRPointers::list[M]>::compute(
-      From_matrix, To_matrix);
+  using Kernel = typename std::conditional<
+      IndexRange::UsePack<T>::value &&
+          (M >= 256 || N >= 256 || CSRPointers::list[M] >= 512),
+      Shared<CSRPointers::list[M]>,
+      Loop<T, M, N, CSRIndices, CSRPointers, CSRPointers::list[M]>>::type;
+  Kernel::compute(From_matrix, To_matrix);
 }
 
 } // namespace GetImagSparseMatrixFromComplex

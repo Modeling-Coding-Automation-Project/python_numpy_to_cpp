@@ -20,6 +20,9 @@ int main() {
 
     CheckPythonNumpy<float> check_python_numpy_float;
     check_python_numpy_float.calc();
+#ifndef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
+    check_large_numpy_traversal();
+#endif
 
     StaticSparseTests::run_all();
 
