@@ -17,6 +17,7 @@
 #include "python_numpy_complex.hpp"
 #include "python_numpy_templates.hpp"
 
+#include <cstddef>
 #include <tuple>
 #include <type_traits>
 
@@ -56,6 +57,9 @@ class DefSparse;
 template <class Tuple, std::size_t R, std::size_t C> class AugmentedMatrix;
 
 namespace MatrixTraversal {
+
+constexpr std::size_t MIN_SHARED_STRUCTURAL_COPY_EXTENT = 256;
+
 /**
  * @brief Reads an entry using coordinates in the entire block matrix.
  *
@@ -139,7 +143,7 @@ using Share = std::integral_constant<
  * @brief Selects shared traversal for large structural copies.
  *
  * Both matrices must support coordinate access and at least one copied
- * dimension must reach 256.
+ * dimension must reach MIN_SHARED_STRUCTURAL_COPY_EXTENT.
  *
  * @tparam A First matrix type.
  * @tparam B Second matrix type.
@@ -150,7 +154,8 @@ template <typename A, typename B, std::size_t M, std::size_t N = 1>
 using ShareStructural =
     std::integral_constant<bool, SupportsAccess<A>::value &&
                                      SupportsAccess<B>::value &&
-                                     (M >= 256 || N >= 256)>;
+                                     (M >= MIN_SHARED_STRUCTURAL_COPY_EXTENT ||
+                                      N >= MIN_SHARED_STRUCTURAL_COPY_EXTENT)>;
 
 /**
  * @brief Reads an entry from a dense matrix by logical row and column.

@@ -24,6 +24,7 @@
 #include "python_numpy_complex.hpp"
 #include "python_numpy_templates.hpp"
 
+#include <cstddef>
 #include <initializer_list>
 #include <thread>
 #include <tuple>
@@ -55,13 +56,16 @@ template <typename C, typename T, std::size_t M, std::size_t N = 1,
 class Matrix;
 
 namespace SparseResultOperation {
+
+constexpr std::size_t MIN_DIRECT_SPARSE_RESULT_EXTENT = 256;
+
 /**
  * @brief Selects direct writes into the result storage for large matrix
  * operations.
  *
- * A dimension of at least 256 selects this path for pack-enabled scalars. The
- * explicit-loop and conventional template configurations use the base matrix
- * operators.
+ * An extent of at least MIN_DIRECT_SPARSE_RESULT_EXTENT selects this path for
+ * pack-enabled scalars. The explicit-loop and conventional template
+ * configurations use the base matrix operators.
  *
  * @tparam T Element type used to select the arithmetic implementation.
  * @tparam M First dimension of the operation.
@@ -74,7 +78,9 @@ using Share = std::false_type;
 #else
 using Share =
     std::integral_constant<bool, Base::Matrix::IndexRange::UsePack<T>::value &&
-                                     (M >= 256 || N >= 256 || K >= 256)>;
+                                     (M >= MIN_DIRECT_SPARSE_RESULT_EXTENT ||
+                                      N >= MIN_DIRECT_SPARSE_RESULT_EXTENT ||
+                                      K >= MIN_DIRECT_SPARSE_RESULT_EXTENT)>;
 #endif
 
 /**

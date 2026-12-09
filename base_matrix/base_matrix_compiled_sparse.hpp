@@ -60,6 +60,10 @@
 namespace Base {
 namespace Matrix {
 
+/** @brief Size cutoffs for shared compiled sparse kernels. */
+constexpr std::size_t MIN_COMPILED_SPARSE_SHARED_EXTENT = 256;
+constexpr std::size_t MIN_COMPILED_SPARSE_SHARED_ENTRIES = 512;
+
 class Is_CompiledSparseMatrix {
 public:
   Is_CompiledSparseMatrix() = default;
@@ -270,8 +274,11 @@ public:
   COMPILED_SPARSE_MATRIX_FULL(CompiledSparseMatrix<U, O, P, CI, CP> &Full,
                               const U &value) {
     using Kernel = typename std::conditional<
-        CP::list[O] == 0 || (IndexRange::UsePack<U>::value &&
-                             (O >= 256 || P >= 256 || CP::list[O] >= 512)),
+        CP::list[O] == 0 ||
+            (IndexRange::UsePack<U>::value &&
+             (O >= MIN_COMPILED_SPARSE_SHARED_EXTENT ||
+              P >= MIN_COMPILED_SPARSE_SHARED_EXTENT ||
+              CP::list[O] >= MIN_COMPILED_SPARSE_SHARED_ENTRIES)),
         SharedFill, SparseMatrixFull<U, O, P, CI, CP, CP::list[O] - 1>>::type;
     Kernel::compute(Full, value);
   }
@@ -593,8 +600,10 @@ compute(const CompiledSparseMatrix<T, M, N, CSRIndices, CSRPointers> &mat,
         Matrix<T, M, N> &result) {
 
   using Kernel = typename std::conditional<
-      IndexRange::UsePack<T>::value && (M >= 256 || N >= 256), Shared,
-      Column<T, M, N, CSRIndices, CSRPointers, M - 1>>::type;
+      IndexRange::UsePack<T>::value &&
+          (M >= MIN_COMPILED_SPARSE_SHARED_EXTENT ||
+           N >= MIN_COMPILED_SPARSE_SHARED_EXTENT),
+      Shared, Column<T, M, N, CSRIndices, CSRPointers, M - 1>>::type;
   Kernel::compute(mat, result);
 }
 
@@ -2321,7 +2330,9 @@ inline void compute(
 
   using Kernel = typename std::conditional<
       IndexRange::UsePack<T>::value &&
-          (M >= 256 || N >= 256 || CSRPointers::list[M] >= 512),
+          (M >= MIN_COMPILED_SPARSE_SHARED_EXTENT ||
+           N >= MIN_COMPILED_SPARSE_SHARED_EXTENT ||
+           CSRPointers::list[M] >= MIN_COMPILED_SPARSE_SHARED_ENTRIES),
       Shared<CSRPointers::list[M]>,
       Loop<T, M, N, CSRIndices, CSRPointers, CSRPointers::list[M]>>::type;
   Kernel::compute(From_matrix, To_matrix);
@@ -2485,7 +2496,9 @@ compute(const CompiledSparseMatrix<Complex<T>, M, N, CSRIndices, CSRPointers>
 
   using Kernel = typename std::conditional<
       IndexRange::UsePack<T>::value &&
-          (M >= 256 || N >= 256 || CSRPointers::list[M] >= 512),
+          (M >= MIN_COMPILED_SPARSE_SHARED_EXTENT ||
+           N >= MIN_COMPILED_SPARSE_SHARED_EXTENT ||
+           CSRPointers::list[M] >= MIN_COMPILED_SPARSE_SHARED_ENTRIES),
       Shared<CSRPointers::list[M]>,
       Loop<T, M, N, CSRIndices, CSRPointers, CSRPointers::list[M]>>::type;
   Kernel::compute(From_matrix, To_matrix);
@@ -2652,7 +2665,9 @@ compute(const CompiledSparseMatrix<Complex<T>, M, N, CSRIndices, CSRPointers>
 
   using Kernel = typename std::conditional<
       IndexRange::UsePack<T>::value &&
-          (M >= 256 || N >= 256 || CSRPointers::list[M] >= 512),
+          (M >= MIN_COMPILED_SPARSE_SHARED_EXTENT ||
+           N >= MIN_COMPILED_SPARSE_SHARED_EXTENT ||
+           CSRPointers::list[M] >= MIN_COMPILED_SPARSE_SHARED_ENTRIES),
       Shared<CSRPointers::list[M]>,
       Loop<T, M, N, CSRIndices, CSRPointers, CSRPointers::list[M]>>::type;
   Kernel::compute(From_matrix, To_matrix);

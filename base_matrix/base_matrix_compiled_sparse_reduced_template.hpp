@@ -34,23 +34,29 @@ but in this project, we use the mathematical custom.
 #include "base_matrix_templates.hpp"
 #include "base_matrix_vector.hpp"
 
+#include <cstddef>
 #include <type_traits>
 
 namespace Base {
 namespace Matrix {
 
 namespace SparseRows {
+
+constexpr std::size_t MIN_SHARED_CSR_EXTENT = 256;
+
 /**
  * @brief Selects the shared CSR traversal when any matrix dimension reaches
- * 256. Smaller products retain their fixed-offset kernels.
+ * MIN_SHARED_CSR_EXTENT. Smaller products retain their fixed-offset kernels.
  *
  * @tparam M First matrix extent.
  * @tparam N Second matrix extent.
  * @tparam K Third matrix extent, or one for a two-dimensional traversal.
  */
 template <std::size_t M, std::size_t N, std::size_t K = 1>
-struct UseShared
-    : std::integral_constant<bool, (M >= 256 || N >= 256 || K >= 256)> {};
+struct UseShared : std::integral_constant<bool, (M >= MIN_SHARED_CSR_EXTENT ||
+                                                 N >= MIN_SHARED_CSR_EXTENT ||
+                                                 K >= MIN_SHARED_CSR_EXTENT)> {
+};
 
 /**
  * @brief Looks up the logical column of a stored entry using the layout of its

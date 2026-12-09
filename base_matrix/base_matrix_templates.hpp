@@ -25,6 +25,7 @@
 
 #include "base_matrix_macros.hpp"
 
+#include <cstddef>
 #include <limits>
 #include <tuple>
 #include <type_traits>
@@ -231,6 +232,17 @@ using ColumnAvailable = TemplatesOperation::CompiledSparseMatrixElementList<
 namespace TemplatesOperation {
 
 namespace SparseDetail {
+
+/** @brief Size cutoffs for sparsity descriptors and their generation. */
+constexpr std::size_t MIN_UNIFORM_DESCRIPTOR_EXTENT = 32768;
+constexpr std::size_t MAX_DESCRIPTOR_LEAF_SIZE = 8;
+constexpr std::size_t MIN_DIAGONAL_BLOCK_EXTENT = 256;
+constexpr std::size_t DIAGONAL_BLOCK_ROWS = 16;
+constexpr std::size_t MIN_CANONICAL_DIAGONAL_EXTENT = 256;
+constexpr std::size_t MAX_EXPLICIT_FULL_STORAGE_CELLS = 32767;
+constexpr std::size_t MIN_PACKED_TRIANGULAR_CSR_EXTENT = 256;
+constexpr std::size_t MAX_FIXED_TRIANGULAR_CSR_CELLS = 4096;
+constexpr std::size_t MAX_EXPLICIT_TRIANGLE_CELLS = 32768;
 
 /**
  * @brief An internal index pack that also supports an empty sequence in C++11.
@@ -714,7 +726,8 @@ constexpr typename LongUniformMask<M, N, Value>::Rows
  * @tparam Long Whether an axis requires a uniform descriptor.
  */
 template <std::size_t M, std::size_t N, bool Value,
-          bool Long = (M >= 32768 || N >= 32768)>
+          bool Long = (M >= MIN_UNIFORM_DESCRIPTOR_EXTENT ||
+                       N >= MIN_UNIFORM_DESCRIPTOR_EXTENT)>
 struct UniformMask {
   using type = typename UniformRows<
       typename UniformRow<Value, typename MakeIndexPack<N>::type>::type,
@@ -742,7 +755,7 @@ using UniformPattern = typename UniformMask<M, N, Value>::type;
  * @tparam Count Number of entries in the interval.
  * @tparam Leaf Whether to expand the remaining indices in a single pack.
  */
-template <std::size_t Count, bool Leaf = (Count <= 8)>
+template <std::size_t Count, bool Leaf = (Count <= MAX_DESCRIPTOR_LEAF_SIZE)>
 struct FillDescriptorRange {
   /**
    * @brief Calls visit for the first half of the range and then for the
@@ -759,8 +772,8 @@ struct FillDescriptorRange {
   }
 };
 /**
- * @brief Expands up to eight consecutive indices in a single leaf, including
- * an empty range.
+ * @brief Expands up to MAX_DESCRIPTOR_LEAF_SIZE consecutive indices in a leaf,
+ * including an empty range.
  *
  * @tparam Count Number of entries in the interval.
  */
@@ -1064,7 +1077,8 @@ struct ShiftDiagonalLeft<
  *               indices.
  */
 template <std::size_t R, std::size_t N,
-          bool Start = (R + 1 == N || R % 16 == 15 || N < 256)>
+          bool Start = (R + 1 == N || (R + 1) % DIAGONAL_BLOCK_ROWS == 0 ||
+                        N < MIN_DIAGONAL_BLOCK_EXTENT)>
 struct DiagonalBlockRow
     : ShiftDiagonalLeft<typename DiagonalBlockRow<R + 1, N>::type> {};
 /**
@@ -1140,8 +1154,8 @@ struct CompareDiagonal<Pattern, true>
 template <typename Pattern, bool Enabled = use_optimized_metadata>
 struct IsCanonicalDiagonal : std::false_type {};
 /**
- * @brief Checks a square canonical mask with at least 256 rows before
- * comparing its type with DiagAvailable.
+ * @brief Checks a square canonical mask against MIN_CANONICAL_DIAGONAL_EXTENT
+ * and the first-row flags before comparing its type with DiagAvailable.
  *
  * @tparam First First canonical row type.
  * @tparam Rest Remaining row types.
@@ -1149,9 +1163,9 @@ struct IsCanonicalDiagonal : std::false_type {};
 template <typename First, typename... Rest>
 struct IsCanonicalDiagonal<SparseAvailable<First, Rest...>, true>
     : CompareDiagonal<SparseAvailable<First, Rest...>,
-                      (sizeof...(Rest) >= 255 &&
-                       First::size == sizeof...(Rest) + 1 && First::list[0] &&
-                       !First::list[1])> {};
+                      (sizeof...(Rest) + 1 >= MIN_CANONICAL_DIAGONAL_EXTENT &&
+                       First::size > 1 && First::size == sizeof...(Rest) + 1 &&
+                       First::list[0] && !First::list[1])> {};
 /**
  * @brief Converts a sequence of consecutive positions into the corresponding
  * CSR list type.
@@ -1201,9 +1215,11 @@ struct HasLongFullStorage : std::false_type {};
 template <typename First, typename... R>
 struct HasLongFullStorage<SparseAvailable<First, R...>, true>
     : std::integral_constant<
-          bool, (First::size != 0 && sizeof...(R) + 1 > 32767 / First::size &&
-                 All<std::is_same<First, R>::value...>::value &&
-                 IsFullRow<First>::value)> {};
+          bool,
+          (First::size != 0 &&
+           sizeof...(R) + 1 > MAX_EXPLICIT_FULL_STORAGE_CELLS / First::size &&
+           All<std::is_same<First, R>::value...>::value &&
+           IsFullRow<First>::value)> {};
 /**
  * @brief Reads the full-storage property directly from a compact uniform mask.
  *
@@ -3591,20 +3607,24 @@ constexpr std::size_t triangle_offset(bool upper, std::size_t cols,
  */
 template <std::size_t M, std::size_t N>
 struct UseLargeTriangularCSR
-    : std::integral_constant<bool, use_optimized_metadata &&
-                                       (M >= 256 || N >= 256 ||
-                                        (N != 0 && M > 4096 / N))> {};
+    : std::integral_constant<
+          bool, use_optimized_metadata &&
+                    (M >= MIN_PACKED_TRIANGULAR_CSR_EXTENT ||
+                     N >= MIN_PACKED_TRIANGULAR_CSR_EXTENT ||
+                     (N != 0 && M > MAX_FIXED_TRIANGULAR_CSR_CELLS / N))> {};
 
 /**
  * @brief Selects the formula-based triangular mask when the rectangular shape
- * exceeds 32768 cells.
+ * exceeds MAX_EXPLICIT_TRIANGLE_CELLS.
  *
  * @tparam M Number of rows in the input mask.
  * @tparam N Number of columns in the input mask.
  */
 template <std::size_t M, std::size_t N>
 struct UseCompactTriangle
-    : std::integral_constant<bool, (N != 0 && M > 32768 / N)> {};
+    : std::integral_constant<bool,
+                             (N != 0 && M > MAX_EXPLICIT_TRIANGLE_CELLS / N)> {
+};
 
 /**
  * @brief Provides the shared flag storage used by all rows of a triangular
@@ -4764,6 +4784,12 @@ struct SparseAvailableMatrixMultiplyColumnLoop<SparseAvailable_A,
 
 namespace SparseMetadata {
 
+/** @brief Size cutoffs for symbolic sparse products and transposes. */
+constexpr std::size_t MIN_PACKED_PRODUCT_WIDTH = 64;
+constexpr std::size_t MIN_PRODUCT_ROW_REUSE_EXTENT = 64;
+constexpr std::size_t MIN_SPARSE_TRANSPOSE_EXTENT = 64;
+constexpr std::size_t SPARSE_TRANSPOSE_WIDTH_DIVISOR = 2;
+
 /**
  * @brief Joins two zero-based index sequences, offsetting the second sequence.
  */
@@ -5077,9 +5103,10 @@ struct ExpandMaskWords<Words, IndexSequence<C...>> {
  */
 template <typename SparseAvailable_A, typename SparseAvailable_B,
           std::size_t Row, typename Columns,
-          bool Packed = (SparseDetail::use_optimized_metadata &&
-                         SparseAvailable_A::row_size >= 64 &&
-                         SparseAvailable_B::row_size >= 64)>
+          bool Packed =
+              (SparseDetail::use_optimized_metadata &&
+               SparseAvailable_A::row_size >= MIN_PACKED_PRODUCT_WIDTH &&
+               SparseAvailable_B::row_size >= MIN_PACKED_PRODUCT_WIDTH)>
 struct ProductRow;
 
 /**
@@ -5272,12 +5299,13 @@ struct OptimizedProduct : Product<A, B, Rows> {};
  */
 template <typename... A, typename... B, typename Rows>
 struct OptimizedProduct<SparseAvailable<A...>, SparseAvailable<B...>, Rows>
-    : ProductSelect<SparseAvailable<A...>, SparseAvailable<B...>, Rows,
-                    ((SparseAvailable<A...>::row_size >= 64 ||
-                      sizeof...(A) >= 64) &&
-                     SparseAvailable<B...>::row_size >= 64 &&
-                     SparseDetail::All<IsCanonicalRow<A>::value...>::value &&
-                     SparseDetail::All<IsCanonicalRow<B>::value...>::value)> {};
+    : ProductSelect<
+          SparseAvailable<A...>, SparseAvailable<B...>, Rows,
+          ((SparseAvailable<A...>::row_size >= MIN_PRODUCT_ROW_REUSE_EXTENT ||
+            sizeof...(A) >= MIN_PRODUCT_ROW_REUSE_EXTENT) &&
+           SparseAvailable<B...>::row_size >= MIN_PRODUCT_ROW_REUSE_EXTENT &&
+           SparseDetail::All<IsCanonicalRow<A>::value...>::value &&
+           SparseDetail::All<IsCanonicalRow<B>::value...>::value)> {};
 
 template <typename SparseAvailable_In, std::size_t Row, typename Columns>
 struct TransposeRow;
@@ -5337,11 +5365,12 @@ using OccupiedColumns =
  * @tparam P Input sparsity pattern.
  * @tparam Rows Sequence of logical row indices.
  * @tparam Count Number of stored entries in the input pattern.
- * @tparam MostlyEmpty Whether the stored-entry count is at most half the input
- *                     width.
+ * @tparam MostlyEmpty Whether the stored-entry count is at most the input
+ *                     width divided by SPARSE_TRANSPOSE_WIDTH_DIVISOR.
  */
 template <typename P, typename Rows, std::size_t Count,
-          bool MostlyEmpty = (Count <= P::row_size / 2)>
+          bool MostlyEmpty =
+              (Count <= P::row_size / SPARSE_TRANSPOSE_WIDTH_DIVISOR)>
 struct TransposeSparseColumns : Transpose<P, Rows> {};
 /**
  * @brief Tests occupancy words to substitute a shared empty row for each
@@ -5400,8 +5429,9 @@ struct TransposeCanonical<SparseAvailable<C...>, true> {
 template <typename... C>
 struct TransposeRows<SparseAvailable<C...>, false>
     : TransposeCanonical<SparseAvailable<C...>,
-                         (sizeof...(C) >= 64 &&
-                          SparseAvailable<C...>::row_size >= 64)> {};
+                         (sizeof...(C) >= MIN_SPARSE_TRANSPOSE_EXTENT &&
+                          SparseAvailable<C...>::row_size >=
+                              MIN_SPARSE_TRANSPOSE_EXTENT)> {};
 /**
  * @brief Selects diagonal or general transpose generation for a pattern
  * without the full-storage shortcut.

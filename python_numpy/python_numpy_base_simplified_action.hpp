@@ -31,6 +31,7 @@
 #include "python_numpy_transpose_operation.hpp"
 
 #include <array>
+#include <cstddef>
 #include <tuple>
 #include <type_traits>
 
@@ -1461,6 +1462,10 @@ using ConcatenateBlock_Type =
 /* tile */
 namespace TileOperation {
 
+/** @brief Size cutoffs for sharing the traversal of repeated tiles. */
+constexpr std::size_t MIN_SHARED_TILE_EXTENT = 256;
+constexpr std::size_t MAX_FIXED_TILE_COUNT = 256;
+
 /**
  * @brief Generates tile types for a block of matrices.
  *
@@ -1588,10 +1593,10 @@ struct RepeatedTile<M, N, A, DefDense> {
  * @tparam A Source matrix type.
  */
 template <std::size_t M, std::size_t N, typename A>
-using SharedTile =
-    std::integral_constant<bool, MatrixTraversal::SupportsAccess<A>::value &&
-                                     (M >= 256 || N >= 256 ||
-                                      (N != 0 && M > 256 / N))>;
+using SharedTile = std::integral_constant<
+    bool, MatrixTraversal::SupportsAccess<A>::value &&
+              (M >= MIN_SHARED_TILE_EXTENT || N >= MIN_SHARED_TILE_EXTENT ||
+               (N != 0 && M > MAX_FIXED_TILE_COUNT / N))>;
 
 } // namespace TileOperation
 

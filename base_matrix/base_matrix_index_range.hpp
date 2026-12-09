@@ -8,12 +8,24 @@
 #include "base_matrix_complex.hpp"
 #include "base_matrix_templates.hpp"
 
+#include <cstddef>
 #include <type_traits>
 #include <utility>
 
 namespace Base {
 namespace Matrix {
 namespace IndexRange {
+
+/** @brief Maximum number of indices expanded in a single range leaf. */
+constexpr std::size_t MAX_LEAF_SIZE = 8;
+
+/** @brief Size cutoffs for shared index traversal. */
+constexpr std::size_t MIN_SHARED_TRAVERSAL_EXTENT = 256;
+constexpr std::size_t MAX_FIXED_TRAVERSAL_WORK = 4096;
+
+/** @brief Size limits for fixed-coordinate float elementwise operations. */
+constexpr std::size_t MAX_FIXED_ELEMENTWISE_VECTOR_LENGTH = 256;
+constexpr std::size_t MAX_FIXED_ELEMENTWISE_MATRIX_ELEMENTS = 64;
 
 /**
  * @brief Resolves a CSR slot using the explicit column-index table.
@@ -110,15 +122,13 @@ template <typename T> struct UsePack : IsBuiltinScalar<T> {};
 template <typename T> struct UsePack<Complex<T>> : IsBuiltinScalar<T> {};
 #endif
 
-/** @brief Maximum number of indices expanded in a single range leaf. */
-constexpr std::size_t MAX_LEAF_SIZE = 8;
-
 /**
  * @brief Selects a shared index traversal for large fixed dimensions.
  *
  * Conventional-template mode retains the coordinate recursion. Otherwise a
- * nonempty traversal qualifies if an extent reaches 256 or the total work
- * exceeds 4096. Division tests the product bound without size_t overflow.
+ * nonempty traversal qualifies if an extent reaches MIN_SHARED_TRAVERSAL_EXTENT
+ * or the total work exceeds MAX_FIXED_TRAVERSAL_WORK. Division tests the
+ * product bound without size_t overflow.
  *
  * @tparam M First traversal extent.
  * @tparam N Second traversal extent, or one for a vector.
@@ -131,8 +141,10 @@ struct UseSharedTraversal : std::false_type {
 #else
 struct UseSharedTraversal
     : std::integral_constant<bool, M != 0 && N != 0 && K != 0 &&
-                                       (M >= 256 || N >= 256 || K >= 256 ||
-                                        M > 4096 / N / K)> {
+                                       (M >= MIN_SHARED_TRAVERSAL_EXTENT ||
+                                        N >= MIN_SHARED_TRAVERSAL_EXTENT ||
+                                        K >= MIN_SHARED_TRAVERSAL_EXTENT ||
+                                        M > MAX_FIXED_TRAVERSAL_WORK / N / K)> {
 };
 #endif
 
@@ -180,9 +192,9 @@ struct UseArithmeticPack
 /**
  * @brief Selects shared packs for dense addition, subtraction and negation.
  *
- * Float vectors through length 256 and other nonempty float shapes through 64
- * elements retain fixed coordinates to avoid range-call overhead on the
- * Cortex-M4F. The area test uses division to avoid overflow.
+ * Nonempty float shapes within the fixed-coordinate size limits avoid
+ * range-call overhead on the Cortex-M4F. The area test uses division to avoid
+ * overflow.
  *
  * @tparam T Scalar type of the matrix or vector elements.
  * @tparam M Number of rows.
@@ -193,8 +205,9 @@ struct UseElementwisePack
     : std::integral_constant<
           bool, UsePack<T>::value &&
                     !(std::is_same<T, float>::value && M != 0 && N != 0 &&
-                      ((M == 1 && N <= 256) || (N == 1 && M <= 256) ||
-                       M <= 64 / N))> {};
+                      ((M == 1 && N <= MAX_FIXED_ELEMENTWISE_VECTOR_LENGTH) ||
+                       (N == 1 && M <= MAX_FIXED_ELEMENTWISE_VECTOR_LENGTH) ||
+                       M <= MAX_FIXED_ELEMENTWISE_MATRIX_ELEMENTS / N))> {};
 
 /** @brief Adds a product to the accumulator with the element's += operator. */
 template <bool ConvertSum> struct Accumulate {
@@ -233,7 +246,7 @@ struct Range {
   }
 };
 
-/** @brief Expands at most eight consecutive indices at a leaf. */
+/** @brief Expands up to MAX_LEAF_SIZE consecutive indices at a leaf. */
 template <std::size_t Count> struct Range<Count, true> {
   template <typename Function>
   static inline void run(std::size_t first, const Function &function) {
