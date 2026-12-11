@@ -1,6 +1,9 @@
 ﻿#ifndef CHECK_PYTHON_NUMPY_HPP_
 #define CHECK_PYTHON_NUMPY_HPP_
 
+#include <algorithm>
+#include <array>
+#include <cstdint>
 #include <type_traits>
 #include <iostream>
 #include <limits>
@@ -37,6 +40,8 @@ public:
     void check_differences_and_sums(void);
     void check_interp(void);
     void check_search_and_selection(void);
+    void check_extremum_indices(void);
+    void check_random_generator(void);
     void check_dot(void);
 
     void calc(void);
@@ -74,6 +79,8 @@ void CheckPythonNumpy<T>::calc(void) {
     check_differences_and_sums();
     check_interp();
     check_search_and_selection();
+    check_extremum_indices();
+    check_random_generator();
     check_dot();
 }
 
@@ -6115,6 +6122,335 @@ void CheckPythonNumpy<T>::check_search_and_selection(void) {
     tester.throw_error_if_test_failed();
 }
 
+/**
+ * @brief Checks the first extremum indices for flat and axis-wise reductions.
+ *
+ * @tparam T Floating-point type used for real and complex test inputs.
+ */
+template <typename T>
+void CheckPythonNumpy<T>::check_extremum_indices(void) {
+    using namespace PythonNumpy;
+    using NumpyFunctionTests::expect_matrix;
+    MCAPTester<T> tester;
+    const auto a = make_DenseMatrix<3, 4>(4, 4, 10, -7, 10, -7, 4, -7, 10, 1, 0, 2);
+    static_assert(std::is_same<decltype(argmax(a)), std::size_t>::value &&
+        std::is_same<decltype(argmin(a)), std::size_t>::value, "Expected scalar indices.");
+    static_assert(std::is_same<decltype(argmax_axis0(a)), DenseMatrix_Type<std::size_t, 1, 4>>::value &&
+        std::is_same<decltype(argmin_axis1(a)), DenseMatrix_Type<std::size_t, 3, 1>>::value,
+        "Axis reductions must return dense index vectors.");
+    tester.expect_near(argmax(a) == 2 && argmin(a) == 3, true, 0, "first row-major extremum");
+    expect_matrix(tester, argmax_axis0(a), {{1, 0, 0, 2}}, "first maximum in each column");
+    expect_matrix(tester, argmin_axis0(a), {{0, 1, 2, 0}}, "first minimum in each column");
+    expect_matrix(tester, argmax_axis1(a), {{2}, {0}, {0}}, "first maximum in each row");
+    expect_matrix(tester, argmin_axis1(a), {{3}, {1}, {2}}, "first minimum in each row");
+
+    const T nan = std::numeric_limits<T>::quiet_NaN();
+    const T inf = std::numeric_limits<T>::infinity();
+    const auto mixed = make_DenseMatrix<2, 4>(-inf, T(1), nan, nan, nan, inf, -inf, inf);
+    tester.expect_near(argmax(mixed) == 2 && argmin(mixed) == 2, true, 0, "first NaN in row-major order");
+    expect_matrix(tester, argmax_axis0(mixed), {{1, 1, 0, 0}}, "maximum with NaN and infinity");
+    expect_matrix(tester, argmin_axis0(mixed), {{1, 0, 0, 0}}, "minimum with NaN and infinity");
+    expect_matrix(tester, argmax_axis1(mixed), {{2}, {0}}, "first NaN in each row for argmax");
+    expect_matrix(tester, argmin_axis1(mixed), {{2}, {0}}, "first NaN in each row for argmin");
+    const auto row = make_DenseMatrix<1, 4>(false, true, false, true);
+    tester.expect_near(argmax(row) == 1 && argmin(row) == 0 && argmax(row.transpose()) == 1,
+        true, 0, "boolean row and column vectors");
+    expect_matrix(tester, argmin_axis0(row), {{0, 0, 0, 0}}, "reducing singleton rows");
+    expect_matrix(tester, argmax_axis1(row.transpose()), {{0}, {0}, {0}, {0}}, "reducing singleton columns");
+    const auto signed_zeros = make_DenseMatrix<2, 1>(-T(0), T(0));
+    tester.expect_near(argmax(signed_zeros) == 0 && argmin(signed_zeros) == 0, true, 0, "signed zero tie");
+    const auto limit = (std::numeric_limits<unsigned long long>::max)();
+    const auto unsigned_values = make_DenseMatrix<1, 3>(limit - 1, limit, limit - 2);
+    tester.expect_near(argmax(unsigned_values) == 1 && argmin(unsigned_values) == 2,
+        true, 0, "wide integer extrema preserve adjacent values");
+    const auto wide_nan = make_DenseMatrix<1, 2>(1.0L, std::numeric_limits<long double>::quiet_NaN());
+    tester.expect_near(argmax(wide_nan) == 1 && argmin(wide_nan) == 1, true, 0, "long double NaN");
+    const auto singleton = make_DenseMatrix<1, 1>(nan);
+    tester.expect_near(argmax(singleton) == 0 && argmin(singleton) == 0, true, 0, "singleton NaN");
+
+    const auto diagonal = make_DiagMatrix<3>(T(3), T(6), T(4));
+    tester.expect_near(argmax(diagonal) == 4 && argmin(diagonal) == 1, true, 0, "implicit diagonal zeros");
+    expect_matrix(tester, argmin_axis0(diagonal), {{1, 0, 0}}, "first off-diagonal zeros per column");
+    using Pattern = SparseAvailable<ColumnAvailable<true, false, true, false>,
+        ColumnAvailable<false, false, false, false>, ColumnAvailable<true, true, false, false>>;
+    const auto sparse = make_SparseMatrix<Pattern>(T(-3), T(0), T(-6), T(-2));
+    tester.expect_near(argmax(sparse) == 1 && argmin(sparse) == 8, true, 0, "implicit and stored CSR zeros");
+    expect_matrix(tester, argmax_axis1(sparse), {{1}, {0}, {2}}, "CSR row with no stored entries");
+    expect_matrix(tester, argmin_axis0(sparse), {{2, 2, 0, 0}}, "CSR column with no stored entries");
+    const auto empty_pattern = make_SparseMatrixEmpty<T, 2, 3>();
+    tester.expect_near(argmax(empty_pattern) == 0 && argmin(empty_pattern) == 0,
+        true, 0, "all entries are structural zeros");
+
+    const auto complex = make_DenseMatrix<1, 6>(Complex<T>(-8, 100), Complex<T>(3, -2),
+        Complex<T>(3, 5), Complex<T>(-8, -3), Complex<T>(-8, -3), Complex<T>(3, 5));
+    tester.expect_near(argmax(complex) == 2 && argmin(complex) == 3, true, 0, "lexicographic complex extrema");
+    const auto complex_nan = make_DenseMatrix<2, 3>(Complex<T>(10), Complex<T>(-4, nan), Complex<T>(nan, 2),
+        Complex<T>(5), Complex<T>(0), Complex<T>(nan, 3));
+    expect_matrix(tester, argmax_axis1(complex_nan), {{1}, {2}}, "first complex NaN in either component");
+    expect_matrix(tester, argmin_axis1(complex_nan), {{1}, {2}}, "first complex NaN in either component");
+
+    const DenseMatrix_Type<T, 2, 0> no_columns;
+    const DenseMatrix_Type<T, 0, 3> no_rows;
+    const auto empty_row = argmax_axis0(no_columns);
+    const auto empty_column = argmin_axis1(no_rows);
+    static_assert(decltype(empty_row)::ROWS == 1 && decltype(empty_row)::COLS == 0 &&
+        decltype(empty_column)::ROWS == 0 && decltype(empty_column)::COLS == 1, "Empty result dimensions.");
+    tester.throw_error_if_test_failed();
+}
+
+namespace GeneratorTests {
+
+/** @brief Compares a fixed-shape draw to consecutive scalar draws in NumPy C order. */
+template <class MatrixType, class Draw>
+bool matches_scalar_draws(const MatrixType &matrix, const Draw &draw) {
+    for (std::size_t row = 0; row < MatrixType::ROWS; ++row) {
+        for (std::size_t col = 0; col < MatrixType::COLS; ++col) {
+            if (matrix(row, col) != draw()) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/** @brief Checks the seeded PCG stream, unbiased integer rejection, and signed endpoints. */
+template <class T> void check_stream(MCAPTester<T> &tester) {
+    using namespace PythonNumpy;
+    Random_Generator single(42), twice(42);
+    // Canonical PCG32 seed 42 / stream 54 begins with a15c02b7 and 7b47f409.
+    tester.expect_near(single.random<float>() == 10574850.0f / 16777216.0f, true, 0, "PCG 24-bit float draw");
+    tester.expect_near(twice.random() == 5677329731624912.0 / 9007199254740992.0, true, 0, "PCG 53-bit double draw");
+    Random_Generator wider_seed(42ULL + (1ULL << 32));
+    Random_Generator seeded(42);
+    tester.expect_near(seeded.random() != wider_seed.random(), true, 0, "upper seed bits affect the stream");
+    tester.expect_near(default_rng().random() == Random_Generator(0).random(), true, 0, "default seed is reproducible");
+
+    // A width of 2^31+1 rejects roughly half of the raw words, including the first.
+    Random_Generator bounded(42);
+    const std::int32_t reference[] = {-39585276, 487496088, 636923959};
+    for (const auto expected : reference) {
+        tester.expect_near(bounded.integers(-1073741824, 1073741825) == expected, true, 0,
+            "multiply-high bounded integer after rejection");
+    }
+    const auto low = (std::numeric_limits<std::int32_t>::min)();
+    const auto high = (std::numeric_limits<std::int32_t>::max)();
+    Random_Generator full_width(42);
+    tester.expect_near(full_width.integers(low, high, true) ==
+        static_cast<std::int64_t>(low) + 0xa15c02b7LL, true, 0, "full signed 32-bit inclusive interval");
+    bool saw_min = false, saw_min_plus_one = false, saw_max = false, saw_max_minus_one = false;
+    for (std::size_t i = 0; i < 128; ++i) {
+        const auto at_min = bounded.integers(low, low + 2);
+        const auto at_max = bounded.integers(high - 1, high, true);
+        saw_min |= at_min == low;
+        saw_min_plus_one |= at_min == low + 1;
+        saw_max |= at_max == high;
+        saw_max_minus_one |= at_max == high - 1;
+    }
+    tester.expect_near(saw_min && saw_min_plus_one && saw_max && saw_max_minus_one, true, 0,
+        "inclusive and exclusive bounds next to int32 limits");
+
+    bool floats_in_range = true;
+    const T max_real = (std::numeric_limits<T>::max)();
+    for (std::size_t i = 0; i < 64; ++i) {
+        const T wide = bounded.uniform<T>(-max_real, max_real);
+        const T adjacent = bounded.uniform<T>(T(1), T(1) + std::numeric_limits<T>::epsilon());
+        floats_in_range &= wide >= -max_real && wide < max_real && adjacent == T(1);
+    }
+    tester.expect_near(floats_in_range, true, 0, "finite extreme bounds and rounded exclusive endpoint");
+
+    // This seed starts with a zero unit variate at either supported precision.
+    constexpr auto zero_seed = UINT64_C(18396926780031676754);
+    Random_Generator at_left(zero_seed), at_origin(zero_seed);
+    tester.expect_near(at_left.triangular<T>(T(1), T(1), max_real) == T(1), true, 0,
+        "zero draw reaches the exact left endpoint with a very wide triangular interval");
+    tester.expect_near(at_origin.rayleigh<T>() == T(0), true, 0, "Rayleigh origin when the uniform draw is zero");
+
+    // right == round(max_real + left), yet right - left rounds to infinity.
+    // Scaling all three parameters by a power of two must preserve the quantile.
+    const T epsilon = std::numeric_limits<T>::epsilon();
+    const T scale = max_real / (T(2) - epsilon);
+    const T spacing = scale * epsilon;
+    const T left = T(-1.5) * spacing, right = max_real - spacing;
+    Random_Generator wide_seed(42), scaled_seed(42);
+    const T wide = wide_seed.triangular<T>(left, right, right);
+    const T scaled = scaled_seed.triangular<T>(left / scale, right / scale, right / scale);
+    tester.expect_near(wide / scale, scaled, T(1e-5), "triangular quantile at the width overflow threshold");
+}
+
+/** @brief Checks support and the first two moments against the analytical distributions. */
+template <class T> void check_distributions(MCAPTester<T> &tester) {
+    using namespace PythonNumpy;
+    Random_Generator gen(872);
+    constexpr std::size_t count = 8192;
+    double uniform_sum = 0, uniform_squares = 0, normal_sum = 0, normal_squares = 0;
+    double exponential_sum = 0, exponential_squares = 0;
+    double laplace_sum = 0, laplace_deviation = 0, rayleigh_squares = 0, triangular_sum = 0;
+    std::size_t normal_tail = 0;
+    std::array<unsigned int, 7> histogram{};
+    bool in_range = true;
+    for (std::size_t i = 0; i < count; ++i) {
+        const double u = (gen.uniform<T>(T(-2), T(4)) + 2.0) / 6.0;
+        const double z = (gen.normal<T>(T(3), T(2)) - 3.0) / 2.0;
+        const double e = gen.exponential<T>(T(2)) / 2.0;
+        const double l = gen.laplace<T>(T(1.5), T(0.5)) - 1.5;
+        const double r = gen.rayleigh<T>(T(2)) / 2.0;
+        const double t = gen.triangular<T>(T(-4), T(-3), T(2));
+        const auto integer = gen.integers(7);
+        in_range &= u >= 0 && u < 1 && e >= 0 && r >= 0 && t >= -4 && t <= 2 && integer >= 0 && integer < 7;
+        if (integer >= 0 && integer < 7) {
+            ++histogram[static_cast<std::size_t>(integer)];
+        }
+        uniform_sum += u;
+        uniform_squares += u * u;
+        normal_sum += z;
+        normal_squares += z * z;
+        normal_tail += z < -2 || z > 2;
+        exponential_sum += e;
+        exponential_squares += e * e;
+        laplace_sum += l;
+        laplace_deviation += l < 0 ? -l : l;
+        rayleigh_squares += r * r;
+        triangular_sum += t;
+    }
+    tester.expect_near(in_range, true, 0, "continuous and discrete supports");
+    for (const auto frequency : histogram) {
+        tester.expect_near(T(frequency), T(count / 7.0), T(190), "discrete uniform frequency");
+    }
+    tester.expect_near(T(uniform_sum / count), T(0.5), T(0.025), "uniform mean");
+    tester.expect_near(T(uniform_squares / count), T(1.0 / 3.0), T(0.025), "uniform second moment");
+    tester.expect_near(T(normal_sum / count), T(0), T(0.075), "normal mean");
+    tester.expect_near(T(normal_squares / count), T(1), T(0.09), "normal second moment");
+    tester.expect_near(T(normal_tail) / T(count), T(0.0455), T(0.016), "normal mass beyond two standard deviations");
+    tester.expect_near(T(exponential_sum / count), T(1), T(0.075), "exponential mean");
+    tester.expect_near(T(exponential_squares / count), T(2), T(0.30), "exponential second moment");
+    tester.expect_near(T(laplace_sum / count), T(0), T(0.06), "Laplace distribution centered on its location");
+    tester.expect_near(T(laplace_deviation / count), T(0.5), T(0.038), "Laplace mean absolute deviation");
+    tester.expect_near(T(rayleigh_squares / count), T(2), T(0.15), "Rayleigh second moment");
+    tester.expect_near(T(triangular_sum / count), T(-5.0 / 3.0), T(0.08), "asymmetric triangular mean");
+}
+
+/** @brief Checks sampling without replacement, preservation of rows, and byte streams. */
+template <class T> void check_sampling(MCAPTester<T> &tester) {
+    using namespace PythonNumpy;
+    const std::array<int, 5> population = {{2, 5, 8, 11, 14}};
+    Random_Generator gen(81), same(81);
+    tester.expect_near(gen.bytes<7>() == same.bytes<7>(), true, 0, "seven bytes from a seeded stream");
+    const std::array<std::uint8_t, 7> pcg_bytes = {{0xb7, 0x02, 0x5c, 0xa1, 0x09, 0xf4, 0x47}};
+    tester.expect_near(Random_Generator(42).bytes<7>() == pcg_bytes, true, 0, "PCG words emitted low byte first");
+    static_cast<void>(gen.bytes<0>());
+    auto shuffled = population;
+    gen.shuffle(shuffled);
+    tester.expect_near(shuffled == same.permutation(population), true, 0, "copy and in-place permutation");
+    auto ordered = shuffled;
+    std::sort(ordered.begin(), ordered.end());
+    tester.expect_near(ordered == population, true, 0, "shuffle preserves every input element");
+
+    auto indices = gen.permutation<9>();
+    std::sort(indices.begin(), indices.end());
+    for (std::size_t i = 0; i < indices.size(); ++i) {
+        tester.expect_near(indices[i] == i, true, 0, "permutation of indices");
+    }
+    auto subset = gen.choice_without_replacement<3>(population);
+    std::sort(subset.begin(), subset.end());
+    tester.expect_near(subset[0] < subset[1] && subset[1] < subset[2], true, 0, "choice without repeats");
+    for (const int value : subset) {
+        tester.expect_near(std::find(population.begin(), population.end(), value) != population.end(),
+            true, 0, "choice without replacement selects only input elements");
+    }
+    Random_Generator batch(93), scalar(93);
+    tester.expect_near(matches_scalar_draws(batch.choice<4, 3>(population), [&] { return scalar.choice(population); }),
+        true, 0, "sample array values with replacement in row-major order");
+    tester.expect_near(matches_scalar_draws(batch.choice<3, 4>(5), [&] { return scalar.choice(5); }),
+        true, 0, "sample from five indices with replacement");
+
+    auto rows = make_DenseMatrix<5, 2>(2, -2, 5, -5, 8, -8, 11, -11, 14, -14);
+    const auto chosen_rows = batch.choice<7>(rows);
+    for (std::size_t i = 0; i < chosen_rows.rows(); ++i) {
+        const auto row = scalar.choice(rows);
+        tester.expect_near(chosen_rows(i, 0) == row(0, 0) && chosen_rows(i, 1) == row(0, 1)
+            && row(0, 0) == -row(0, 1), true, 0, "choice from matrix draws complete rows");
+    }
+    auto permuted = batch.permutation(rows);
+    bool preserved = true;
+    for (std::size_t i = 0; i < population.size(); ++i) {
+        preserved &= rows(i, 0) == population[i] && rows(i, 1) == -population[i];
+    }
+    scalar.shuffle(rows);
+    for (std::size_t i = 0; i < population.size(); ++i) {
+        preserved &= rows(i, 0) == permuted(i, 0) && rows(i, 1) == permuted(i, 1) && rows(i, 1) == -rows(i, 0);
+        ordered[i] = rows(i, 0);
+    }
+    std::sort(ordered.begin(), ordered.end());
+    tester.expect_near(preserved && ordered == population, true, 0, "matrix permutation moves whole rows");
+}
+
+} // namespace GeneratorTests
+
+/** @brief Verifies Random_Generator ordering, state transitions, distribution parameters and fixed shapes. */
+template <typename T> void CheckPythonNumpy<T>::check_random_generator(void) {
+    using namespace PythonNumpy;
+    using GeneratorTests::matches_scalar_draws;
+    MCAPTester<T> tester;
+    GeneratorTests::check_stream(tester);
+    GeneratorTests::check_distributions(tester);
+    GeneratorTests::check_sampling(tester);
+
+    Random_Generator batch(17), scalar(17);
+    static_assert(std::is_same<decltype(batch.random<3>()), DenseMatrix_Type<double, 3, 1>>::value,
+        "A single extent produces a double column vector.");
+    static_assert(std::is_same<decltype(batch.integers<2, 3>(4)), DenseMatrix_Type<std::int32_t, 2, 3>>::value,
+        "Integer samples use signed 32-bit elements.");
+    tester.expect_near(matches_scalar_draws(batch.random<2, 3, T>(), [&] { return scalar.random<T>(); }),
+        true, 0, "random matrix C-order stream");
+    DenseMatrix_Type<T, 3, 2> output;
+    batch.random(output);
+    tester.expect_near(matches_scalar_draws(output, [&] { return scalar.random<T>(); }),
+        true, 0, "fill caller-owned uniform output in C order");
+    batch.standard_normal(output);
+    tester.expect_near(matches_scalar_draws(output, [&] { return scalar.standard_normal<T>(); }),
+        true, 0, "fill caller-owned normal output in C order");
+    tester.expect_near(matches_scalar_draws(batch.uniform<2, 3, T>(T(-3), T(-1)),
+        [&] { return scalar.uniform<T>(T(-3), T(-1)); }), true, 0, "uniform matrix C-order stream");
+    tester.expect_near(matches_scalar_draws(batch.integers<2, 3>(-12, 3, true),
+        [&] { return scalar.integers(-12, 3, true); }), true, 0, "integer matrix C-order stream");
+    tester.expect_near(matches_scalar_draws(batch.standard_normal<3, 3, T>(),
+        [&] { return scalar.standard_normal<T>(); }), true, 0, "odd-sized standard normal matrix");
+    Random_Generator copy = batch;
+    tester.expect_near(copy.standard_normal<T>() == scalar.standard_normal<T>(), true, 0,
+        "copied generator retains a cached normal draw");
+    batch = copy;
+    tester.expect_near(matches_scalar_draws(batch.normal<2, 3, T>(T(-2), T(0.5)),
+        [&] { return scalar.normal<T>(T(-2), T(0.5)); }), true, 0, "normal matrix C-order stream");
+    tester.expect_near(matches_scalar_draws(batch.standard_exponential<2, 3, T>(),
+        [&] { return scalar.standard_exponential<T>(); }), true, 0, "standard exponential matrix");
+    tester.expect_near(matches_scalar_draws(batch.exponential<2, 3, T>(T(4)),
+        [&] { return scalar.exponential<T>(T(4)); }), true, 0, "scaled exponential matrix");
+    tester.expect_near(matches_scalar_draws(batch.laplace<2, 3, T>(T(1), T(3)),
+        [&] { return scalar.laplace<T>(T(1), T(3)); }), true, 0, "Laplace matrix C-order stream");
+    tester.expect_near(matches_scalar_draws(batch.rayleigh<2, 3, T>(T(2)),
+        [&] { return scalar.rayleigh<T>(T(2)); }), true, 0, "Rayleigh matrix C-order stream");
+    tester.expect_near(matches_scalar_draws(batch.triangular<2, 3, T>(T(0), T(4), T(9)),
+        [&] { return scalar.triangular<T>(T(0), T(4), T(9)); }), true, 0, "triangular matrix C-order stream");
+
+    static_cast<void>(batch.random<0, 3, T>());
+    static_cast<void>(batch.integers<2, 0>(123));
+    tester.expect_near(batch.uniform<T>(T(5), T(5)) == T(5) && batch.normal<T>(T(9), T(0)) == T(9)
+        && batch.exponential<T>(T(0)) == T(0) && batch.laplace<T>(T(-3), T(0)) == T(-3)
+        && batch.rayleigh<T>(T(0)) == T(0) && batch.integers(-7, -6) == -7
+        && batch.integers(8, 8, true) == 8, true, 0, "constant outcomes");
+    const T inf = std::numeric_limits<T>::infinity();
+    tester.expect_near(PythonNumpy::isnan(batch.uniform<T>(T(3), T(2)))
+        && PythonNumpy::isnan(batch.uniform<T>(T(0), inf))
+        && PythonNumpy::isnan(batch.normal<T>(T(0), T(-1)))
+        && PythonNumpy::isnan(batch.exponential<T>(T(-2)))
+        && PythonNumpy::isnan(batch.rayleigh<T>(T(-1)))
+        && PythonNumpy::isnan(batch.laplace<T>(T(0), inf))
+        && PythonNumpy::isnan(batch.triangular<T>(T(0), T(3), T(2)))
+        && batch.integers(5, 2) == 5, true, 0, "invalid parameter fallbacks");
+    tester.expect_near(batch.random() == scalar.random(), true, 0, "empty, constant and invalid draws preserve state");
+    tester.throw_error_if_test_failed();
+}
+
 template <typename T>
 void CheckPythonNumpy<T>::check_dot(void) {
     using namespace PythonNumpy;
@@ -6183,6 +6519,8 @@ inline void check_large_numpy_traversal() {
     const auto across = cumsum_axis1(a);
     const auto down = diff_axis0(a);
     const auto locations = nonzero(a);
+    tester.expect_near(argmax(a) == 513 && argmin(a) == 257, true, 0,
+                       "Packed row-major extremum indices across two rows");
     tester.expect_near(cumulative(256, 0) == 3 && cumulative(257, 0) == 1 && cumulative(513, 0) == 5 &&
                            across(1, 256) == 2 && down(0, 0) == -2 && down(0, 256) == 1,
                        true, 0, "Packed row boundaries");

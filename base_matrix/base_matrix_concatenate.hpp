@@ -29,7 +29,6 @@
 #include "base_utility.hpp"
 
 #include <cstddef>
-#include <iostream>
 #include <tuple>
 
 namespace Base {

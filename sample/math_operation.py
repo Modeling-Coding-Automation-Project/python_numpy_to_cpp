@@ -52,6 +52,16 @@ print_matrix("cumsum", np.cumsum(data).reshape(-1, 1))
 print_matrix("cumsum_axis0", np.cumsum(data, axis=0))
 print_matrix("cumsum_axis1", np.cumsum(data, axis=1))
 
+# Find the first maximum and minimum in row-major order and along each axis.
+scores = np.array([[4, 9, -2], [9, -2, 9]])
+print_matrix("scores", scores)
+print("argmax =", np.argmax(scores))
+print("argmin =", np.argmin(scores))
+print_matrix("argmax_axis0", np.argmax(scores, axis=0, keepdims=True))
+print_matrix("argmin_axis0", np.argmin(scores, axis=0, keepdims=True))
+print_matrix("argmax_axis1", np.argmax(scores, axis=1, keepdims=True))
+print_matrix("argmin_axis1", np.argmin(scores, axis=1, keepdims=True))
+
 # Linear interpolation on unevenly spaced sample points
 xp = np.array([0.0, 2.0, 5.0])
 fp = np.array([10.0, 14.0, 8.0])

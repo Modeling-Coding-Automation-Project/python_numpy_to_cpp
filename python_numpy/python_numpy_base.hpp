@@ -274,7 +274,8 @@ public:
   Matrix(const std::initializer_list<std::initializer_list<T>> &input)
       : matrix(input) {}
 
-  Matrix(T input[][N]) : matrix(input) {}
+  // A pointer to a zero-width C array is ill-formed even for an empty matrix.
+  Matrix(T input[][N == 0 ? 1 : N]) : matrix(input) {}
 
   Matrix(Base::Matrix::Matrix<T, M, N> &input) : matrix(input) {}
 

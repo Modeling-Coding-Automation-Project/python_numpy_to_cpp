@@ -275,3 +275,74 @@ auto values = interp(query, xp, fp);  // [[10, 12, 14], [11, 8, 8]]
 ```
 
 `x` には整数または実数のスカラー、密行列、対角行列、疎行列を渡せます。スカラー入力にはスカラー、行列入力には同じ形状の密行列を返します。補間値の型は `double` です。`fp` が複素数なら、実部と虚部を個別に補間した `Complex<double>` が各点の値になります。[C++ サンプル](../sample/math_operation.cpp)・[Python サンプル](../sample/math_operation.py)
+
+---
+
+## 3.13 最大・最小要素の位置
+
+`argmax(A)` と `argmin(A)` は、最大値・最小値が最初に現れる位置を 0 始まりの `std::size_t` で返します。行列全体を調べるときは NumPy と同じく行ごとに左から右へ読みます。`M` 行 `N` 列の行列で、位置 `(i, j)` に対応する添字は `i * N + j` です。[NumPy の argmax](https://numpy.org/doc/stable/reference/generated/numpy.argmax.html)・[NumPy の argmin](https://numpy.org/doc/stable/reference/generated/numpy.argmin.html)
+
+| C++ API | 調べる方向 | 戻り値 |
+|---|---|---|
+| `argmax(A)` / `argmin(A)` | 全要素を行優先順に調べる | 行列全体での添字 |
+| `argmax_axis0(A)` / `argmin_axis0(A)` | 各列を上から下へ調べる | 行番号を並べた `1×N` の密行列 |
+| `argmax_axis1(A)` / `argmin_axis1(A)` | 各行を左から右へ調べる | 列番号を並べた `M×1` の密行列 |
+
+軸別の戻り値は `std::size_t` の行・列ベクトルです。NumPy で 2 次元配列に `axis=0` または `axis=1` と `keepdims=True` を指定したときと同じ形状になります。
+
+```cpp
+const auto scores = make_DenseMatrix<2, 3>(4, 9, -2, 9, -2, 9);
+const auto highest = argmax(scores);        // 1 (first 9 at (0, 1))
+const auto lowest = argmin(scores);         // 2 (first -2 at (0, 2))
+const auto rows = argmax_axis0(scores);     // [[1, 0, 1]]
+const auto cols = argmin_axis1(scores);     // [[2], [1]]
+```
+
+密行列・対角行列・疎行列を扱い、格納を省いた位置も値 0 として比較します。同じ値が並ぶときは走査順で最初の位置を選びます。探索範囲に NaN があると、最大・最小のどちらも最初の NaN の位置を返します。複素数は実部、実部が等しければ虚部の順に比較し、いずれかの成分が NaN ならその要素を NaN として扱います。行列全体を調べる場合は少なくとも 1 要素、軸を指定する場合はその軸の長さが 1 以上必要です。この条件はコンパイル時に確認されます。[C++ サンプル](../sample/math_operation.cpp)・[Python サンプル](../sample/math_operation.py)
+
+---
+
+## 3.14 乱数生成器 `Random_Generator`
+
+`PythonNumpy::default_rng(seed)` で生成器を一度作り、サンプルが必要なときに同じオブジェクトを使います。たとえばセンサー3個のノイズを2回分作る場合、Python の `rng.normal(0, 0.25, size=(2, 3))` に対応する呼び出しは次のとおりです。
+
+```cpp
+#include "python_numpy.hpp"
+
+auto rng = PythonNumpy::default_rng(42);
+auto noise = rng.normal<2, 3, float>(0, 0.25f); // 2行3列、平均0、標準偏差0.25
+auto dice = rng.integers<4>(1, 7);             // 1～6の整数を4個、4×1の列ベクトル
+double u = rng.random();                        // [0, 1) のスカラー
+```
+
+**シードと精度。** C++ 版は64ビット状態の PCG32（ストリーム番号54）を使います。省略時のシードは0です。同じビルドで、同じシード・型・呼び出し順なら乱数列を再現できます。生成器のコピーはキャッシュした正規乱数も含めてその時点の状態を引き継ぎます。NumPy の `default_rng` は既定で PCG64 を使用するので、上の Python と C++ の例では値域・分布・形状が対応し、個々の値は異なります。[NumPy Generator](https://numpy.org/doc/stable/reference/random/generator.html)・[PCG32](https://www.pcg-random.org/using-pcg-c-basic.html)
+
+### スカラーと固定サイズ行列
+
+次の表で `rng` は生成器です。実数分布では `rng.random()` が `double`、`rng.random<float>()` が `float` を返します。どの分布も `<行数, 列数>` を指定すると密行列、`<個数>` を指定すると列ベクトルになります。実数の行列では、第3テンプレート引数に `float` を指定できます。生成順は行優先で、同じ型のスカラー呼び出しを左上から順に並べた結果と一致します。
+
+| 呼び出し | 得られる値・引数 |
+|---|---|
+| `random()`、`uniform(low, high)` | それぞれ `[0, 1)`、`[low, high)` の一様乱数。`uniform` の既定値は 0 と 1 |
+| `integers(high)`、`integers(low, high)` | `[0, high)`、`[low, high)` の一様整数（`std::int32_t`）。第3引数を `true` にすると上端を含む |
+| `standard_normal()`、`normal(loc, scale)` | 正規分布。`loc` は平均、`scale` は標準偏差。既定値は 0 と 1 |
+| `standard_exponential()`、`exponential(scale)` | 指数分布。`scale` は平均で、既定値は 1 |
+| `laplace(loc, scale)` | ラプラス分布。位置と尺度の既定値は 0 と 1 |
+| `rayleigh(scale)` | レイリー分布。尺度の既定値は 1 |
+| `triangular(left, mode, right)` | 三角分布。`left <= mode <= right` かつ `left < right` とし、`mode` に密度の頂点を置く |
+
+`uniform(a, a)` は `a` を返します。尺度0の分布は位置に相当する定数を返します。不正な実数パラメータ（非有限値、負の尺度、逆順の区間など）には quiet NaN、空の整数区間には下限を返します。これらの応答や、上表の分布で要素数0の行列を要求した場合は、生成器の状態を保ちます。
+
+### 抽出と並べ替え
+
+```cpp
+std::array<int, 4> channels{{10, 20, 30, 40}};
+auto one = rng.choice(channels);                        // 1個を等確率で抽出
+auto draws = rng.choice<2, 3>(channels);                // 復元抽出を6回
+auto pair = rng.choice_without_replacement<2>(channels); // 異なる位置を2個抽出
+rng.shuffle(channels);                                  // 元の配列を並べ替える
+auto order = rng.permutation<4>();                      // 0, 1, 2, 3 のランダム順
+auto raw = rng.bytes<8>();                              // std::array<uint8_t, 8>
+```
+
+`choice(high)` は `integers(high)` と同じ整数抽出です。`permutation(a)` は元の配列や密行列を保ったまま、並べ替えたコピーを返します。密行列に `shuffle(A)` や `permutation(A)` を使うと各行がひとまとまりで移動します。`choice<2>(A)` は全列を保って2行を復元抽出します。配列からの非復元抽出は戻り値の `Count` 個だけを保持する方式です。要素の値が等しくても、別の位置にあれば別の抽出対象になります。

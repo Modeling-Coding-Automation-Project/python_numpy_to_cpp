@@ -91,7 +91,9 @@ public:
     }
   }
 
-  Matrix(T input[][N]) : data(N, std::vector<T>(M, static_cast<T>(0))) {
+  // An empty column extent reads no input. Keep the C array bound valid.
+  Matrix(T input[][N == 0 ? 1 : N])
+      : data(N, std::vector<T>(M, static_cast<T>(0))) {
 
     for (std::size_t i = 0; i < M; i++) {
       for (std::size_t j = 0; j < N; j++) {
@@ -131,7 +133,7 @@ public:
     IndexRange::copy_column<T, M>(input, this->data[0]);
   }
 
-  Matrix(T input[][N]) : data{} {
+  Matrix(T input[][N == 0 ? 1 : N]) : data{} {
 
     for (std::size_t i = 0; i < M; i++) {
       for (std::size_t j = 0; j < N; j++) {

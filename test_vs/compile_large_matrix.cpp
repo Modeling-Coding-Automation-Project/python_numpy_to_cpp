@@ -7,6 +7,7 @@
 #include "python_numpy.hpp"
 
 #include <type_traits>
+#include <utility>
 
 namespace LargeMatrixCompileTest {
 
@@ -20,6 +21,15 @@ using Sparse = SparseMatrix_Type<float, DiagAvailable<500>>;
 #if !defined(LARGE_MATRIX_TEST_GROUP) || LARGE_MATRIX_TEST_GROUP == 1
 using Dense = PythonNumpy::DenseMatrix_Type<double, 500, 500>;
 using Diag = PythonNumpy::DiagMatrix_Type<double, 500>;
+
+/**
+ * @brief Instantiates a 500-by-500 draw through the public random generator.
+ * @param generator Seeded engine whose state advances with each draw.
+ * @return Dense matrix of single-precision uniforms in row-major draw order.
+ */
+FloatDense random_values(Random_Generator &generator) {
+  return generator.random<500, 500, float>();
+}
 
 /**
  * @brief Checks the result types and code generation of large matrix operators.
@@ -148,6 +158,31 @@ auto sums(const FloatDense &a) -> decltype(cumsum(a)) { return cumsum(a); }
  */
 auto coordinates(const FloatDense &a) -> decltype(nonzero(a)) {
   return nonzero(a);
+}
+
+/**
+ * @brief Instantiates both flat extremum-index reductions on a dense matrix.
+ *
+ * @param a Input dense matrix.
+ * @return First row-major indices of the maximum and minimum.
+ */
+std::pair<std::size_t, std::size_t> dense_extrema(const FloatDense &a) {
+  return std::make_pair(argmax(a), argmin(a));
+}
+
+/**
+ * @brief Instantiates extremum-index reductions on large structured matrices.
+ *
+ * @param d Diagonal matrix with implicit off-diagonal zeros.
+ * @param s Sparse matrix with the same logical shape.
+ * @param columns Row indices of column maxima in d.
+ * @param rows Column indices of row minima in s.
+ */
+void axis_extrema(const FloatDiag &d, const Sparse &s,
+                  DenseMatrix_Type<std::size_t, 1, 500> &columns,
+                  DenseMatrix_Type<std::size_t, 500, 1> &rows) {
+  columns = argmax_axis0(d);
+  rows = argmin_axis1(s);
 }
 
 /**
