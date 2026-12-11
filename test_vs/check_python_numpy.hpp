@@ -37,6 +37,7 @@ public:
     void check_differences_and_sums(void);
     void check_interp(void);
     void check_search_and_selection(void);
+    void check_extremum_indices(void);
     void check_dot(void);
 
     void calc(void);
@@ -74,6 +75,7 @@ void CheckPythonNumpy<T>::calc(void) {
     check_differences_and_sums();
     check_interp();
     check_search_and_selection();
+    check_extremum_indices();
     check_dot();
 }
 
@@ -6115,6 +6117,82 @@ void CheckPythonNumpy<T>::check_search_and_selection(void) {
     tester.throw_error_if_test_failed();
 }
 
+/**
+ * @brief Checks the first extremum indices for flat and axis-wise reductions.
+ *
+ * @tparam T Floating-point type used for real and complex test inputs.
+ */
+template <typename T>
+void CheckPythonNumpy<T>::check_extremum_indices(void) {
+    using namespace PythonNumpy;
+    using NumpyFunctionTests::expect_matrix;
+    MCAPTester<T> tester;
+    const auto a = make_DenseMatrix<3, 4>(4, 4, 10, -7, 10, -7, 4, -7, 10, 1, 0, 2);
+    static_assert(std::is_same<decltype(argmax(a)), std::size_t>::value &&
+        std::is_same<decltype(argmin(a)), std::size_t>::value, "Expected scalar indices.");
+    static_assert(std::is_same<decltype(argmax_axis0(a)), DenseMatrix_Type<std::size_t, 1, 4>>::value &&
+        std::is_same<decltype(argmin_axis1(a)), DenseMatrix_Type<std::size_t, 3, 1>>::value,
+        "Axis reductions must return dense index vectors.");
+    tester.expect_near(argmax(a) == 2 && argmin(a) == 3, true, 0, "first row-major extremum");
+    expect_matrix(tester, argmax_axis0(a), {{1, 0, 0, 2}}, "first maximum in each column");
+    expect_matrix(tester, argmin_axis0(a), {{0, 1, 2, 0}}, "first minimum in each column");
+    expect_matrix(tester, argmax_axis1(a), {{2}, {0}, {0}}, "first maximum in each row");
+    expect_matrix(tester, argmin_axis1(a), {{3}, {1}, {2}}, "first minimum in each row");
+
+    const T nan = std::numeric_limits<T>::quiet_NaN();
+    const T inf = std::numeric_limits<T>::infinity();
+    const auto mixed = make_DenseMatrix<2, 4>(-inf, T(1), nan, nan, nan, inf, -inf, inf);
+    tester.expect_near(argmax(mixed) == 2 && argmin(mixed) == 2, true, 0, "first NaN in row-major order");
+    expect_matrix(tester, argmax_axis0(mixed), {{1, 1, 0, 0}}, "maximum with NaN and infinity");
+    expect_matrix(tester, argmin_axis0(mixed), {{1, 0, 0, 0}}, "minimum with NaN and infinity");
+    expect_matrix(tester, argmax_axis1(mixed), {{2}, {0}}, "first NaN in each row for argmax");
+    expect_matrix(tester, argmin_axis1(mixed), {{2}, {0}}, "first NaN in each row for argmin");
+    const auto row = make_DenseMatrix<1, 4>(false, true, false, true);
+    tester.expect_near(argmax(row) == 1 && argmin(row) == 0 && argmax(row.transpose()) == 1,
+        true, 0, "boolean row and column vectors");
+    expect_matrix(tester, argmin_axis0(row), {{0, 0, 0, 0}}, "reducing singleton rows");
+    expect_matrix(tester, argmax_axis1(row.transpose()), {{0}, {0}, {0}, {0}}, "reducing singleton columns");
+    const auto signed_zeros = make_DenseMatrix<2, 1>(-T(0), T(0));
+    tester.expect_near(argmax(signed_zeros) == 0 && argmin(signed_zeros) == 0, true, 0, "signed zero tie");
+    const auto limit = (std::numeric_limits<unsigned long long>::max)();
+    const auto unsigned_values = make_DenseMatrix<1, 3>(limit - 1, limit, limit - 2);
+    tester.expect_near(argmax(unsigned_values) == 1 && argmin(unsigned_values) == 2,
+        true, 0, "wide integer extrema preserve adjacent values");
+    const auto wide_nan = make_DenseMatrix<1, 2>(1.0L, std::numeric_limits<long double>::quiet_NaN());
+    tester.expect_near(argmax(wide_nan) == 1 && argmin(wide_nan) == 1, true, 0, "long double NaN");
+    const auto singleton = make_DenseMatrix<1, 1>(nan);
+    tester.expect_near(argmax(singleton) == 0 && argmin(singleton) == 0, true, 0, "singleton NaN");
+
+    const auto diagonal = make_DiagMatrix<3>(T(3), T(6), T(4));
+    tester.expect_near(argmax(diagonal) == 4 && argmin(diagonal) == 1, true, 0, "implicit diagonal zeros");
+    expect_matrix(tester, argmin_axis0(diagonal), {{1, 0, 0}}, "first off-diagonal zeros per column");
+    using Pattern = SparseAvailable<ColumnAvailable<true, false, true, false>,
+        ColumnAvailable<false, false, false, false>, ColumnAvailable<true, true, false, false>>;
+    const auto sparse = make_SparseMatrix<Pattern>(T(-3), T(0), T(-6), T(-2));
+    tester.expect_near(argmax(sparse) == 1 && argmin(sparse) == 8, true, 0, "implicit and stored CSR zeros");
+    expect_matrix(tester, argmax_axis1(sparse), {{1}, {0}, {2}}, "CSR row with no stored entries");
+    expect_matrix(tester, argmin_axis0(sparse), {{2, 2, 0, 0}}, "CSR column with no stored entries");
+    const auto empty_pattern = make_SparseMatrixEmpty<T, 2, 3>();
+    tester.expect_near(argmax(empty_pattern) == 0 && argmin(empty_pattern) == 0,
+        true, 0, "all entries are structural zeros");
+
+    const auto complex = make_DenseMatrix<1, 6>(Complex<T>(-8, 100), Complex<T>(3, -2),
+        Complex<T>(3, 5), Complex<T>(-8, -3), Complex<T>(-8, -3), Complex<T>(3, 5));
+    tester.expect_near(argmax(complex) == 2 && argmin(complex) == 3, true, 0, "lexicographic complex extrema");
+    const auto complex_nan = make_DenseMatrix<2, 3>(Complex<T>(10), Complex<T>(-4, nan), Complex<T>(nan, 2),
+        Complex<T>(5), Complex<T>(0), Complex<T>(nan, 3));
+    expect_matrix(tester, argmax_axis1(complex_nan), {{1}, {2}}, "first complex NaN in either component");
+    expect_matrix(tester, argmin_axis1(complex_nan), {{1}, {2}}, "first complex NaN in either component");
+
+    const DenseMatrix_Type<T, 2, 0> no_columns;
+    const DenseMatrix_Type<T, 0, 3> no_rows;
+    const auto empty_row = argmax_axis0(no_columns);
+    const auto empty_column = argmin_axis1(no_rows);
+    static_assert(decltype(empty_row)::ROWS == 1 && decltype(empty_row)::COLS == 0 &&
+        decltype(empty_column)::ROWS == 0 && decltype(empty_column)::COLS == 1, "Empty result dimensions.");
+    tester.throw_error_if_test_failed();
+}
+
 template <typename T>
 void CheckPythonNumpy<T>::check_dot(void) {
     using namespace PythonNumpy;
@@ -6183,6 +6261,8 @@ inline void check_large_numpy_traversal() {
     const auto across = cumsum_axis1(a);
     const auto down = diff_axis0(a);
     const auto locations = nonzero(a);
+    tester.expect_near(argmax(a) == 513 && argmin(a) == 257, true, 0,
+                       "Packed row-major extremum indices across two rows");
     tester.expect_near(cumulative(256, 0) == 3 && cumulative(257, 0) == 1 && cumulative(513, 0) == 5 &&
                            across(1, 256) == 2 && down(0, 0) == -2 && down(0, 256) == 1,
                        true, 0, "Packed row boundaries");

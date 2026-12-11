@@ -10,7 +10,7 @@
 | `arithmetic_operation.py` | `arithmetic_operation.cpp` | 行列生成・積・転置・ゼロ/1/定数埋め |
 | `concatenation.py` | `concatenation.cpp` | 縦横連結、block、tile |
 | [matrix_action.py](../sample/matrix_action.py) | [matrix_action.cpp](../sample/matrix_action.cpp) | reshape、部分置換、ノルム、要素積、内積、挿入位置の探索、条件選択、非ゼロ位置 |
-| [math_operation.py](../sample/math_operation.py) | [math_operation.cpp](../sample/math_operation.cpp) | 有限値・無限大・NaN の判定、範囲制限、差分、累積和、線形補間、畳み込み |
+| [math_operation.py](../sample/math_operation.py) | [math_operation.cpp](../sample/math_operation.cpp) | 有限値・無限大・NaN の判定、範囲制限、差分、累積和、最大・最小要素の位置、線形補間、畳み込み |
 | `left_divide.py` | `left_divide.cpp` | 連立方程式 `solve` |
 | `inverse.py` | `inverse.cpp` | 逆行列 `inv` |
 | `cholesky.py` | `cholesky.cpp` | Cholesky 分解 |
@@ -46,6 +46,9 @@
 | `np.searchsorted(a, v)` / `np.searchsorted(a, v, side="right")` | `searchsorted(a, v)` / `searchsorted_right(a, v)` |
 | `np.where(condition, x, y)` | `where(condition, x, y)` |
 | `np.nonzero(A)` | `nonzero(A)`（有効件数は戻り値の `count`） |
+| `np.argmax(A)` / `np.argmin(A)` | `argmax(A)` / `argmin(A)` |
+| `np.argmax(A, axis=0)` / `np.argmin(A, axis=0)` | `argmax_axis0(A)` / `argmin_axis0(A)`（行ベクトル） |
+| `np.argmax(A, axis=1)` / `np.argmin(A, axis=1)` | `argmax_axis1(A)` / `argmin_axis1(A)`（列ベクトル） |
 | `np.linalg.solve(A,C)` | `make_LinalgSolver<...>().solve(A,C)` |
 | `np.linalg.inv(A)` | `make_LinalgSolverInv<...>().inv(A)` |
 | `np.linalg.cholesky(A).T`（上三角因子） | `make_LinalgSolverCholesky<...>().solve(A)` |

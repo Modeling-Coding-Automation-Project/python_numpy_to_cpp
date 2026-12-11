@@ -1,7 +1,7 @@
 /**
  * @file math_operation.cpp
- * @brief Demonstrates element-wise math, differences, cumulative sums,
- * linear interpolation and convolution. The inputs match the Python sample.
+ * @brief Demonstrates element-wise math, differences, cumulative sums, extrema
+ * indices, linear interpolation and convolution. The inputs match the Python sample.
  */
 #include <iomanip>
 #include <iostream>
@@ -72,6 +72,16 @@ int main() {
   print_matrix("cumsum", cumsum(data));
   print_matrix("cumsum_axis0", cumsum_axis0(data));
   print_matrix("cumsum_axis1", cumsum_axis1(data));
+
+  /* Find the first maximum and minimum in row-major order and along each axis. */
+  const auto scores = make_DenseMatrix<2, 3>(4, 9, -2, 9, -2, 9);
+  print_matrix("scores", scores);
+  std::cout << "argmax = " << argmax(scores) << "\n";
+  std::cout << "argmin = " << argmin(scores) << "\n";
+  print_matrix("argmax_axis0", argmax_axis0(scores));
+  print_matrix("argmin_axis0", argmin_axis0(scores));
+  print_matrix("argmax_axis1", argmax_axis1(scores));
+  print_matrix("argmin_axis1", argmin_axis1(scores));
 
   /* Linear interpolation on unevenly spaced sample points */
   const auto xp = make_DenseMatrix<1, 3>(0.0, 2.0, 5.0);

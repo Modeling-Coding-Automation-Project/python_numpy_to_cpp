@@ -2853,6 +2853,238 @@ where(const Condition &condition, const X &x, const Y &y) -> DenseMatrix_Type<
   return result;
 }
 
+/* Indices of extrema */
+
+namespace ArgExtremumOperation {
+
+/** @brief Selects a flat C-order reduction or one of the two matrix axes. */
+enum class Axis { flat, axis0, axis1 };
+
+/** @brief Compares two ordered scalar values. */
+template <class T> inline bool less(const T &a, const T &b) { return a < b; }
+
+/** @brief Orders complex values by real component, then imaginary component. */
+template <class T> inline bool less(const Complex<T> &a, const Complex<T> &b) {
+  return a.real < b.real || (a.real == b.real && a.imag < b.imag);
+}
+
+/** @brief Uses the library's NaN classification for real and integral values.
+ */
+template <class T> inline bool is_nan(const T &x) {
+  return PythonNumpy::isnan(x);
+}
+
+/** @brief Detects a long double NaN independently of its storage format. */
+inline bool is_nan(long double x) { return x != x; }
+
+/** @brief A NaN in either complex component takes precedence in a reduction. */
+template <class T> inline bool is_nan(const Complex<T> &x) {
+  return is_nan(x.real) || is_nan(x.imag);
+}
+
+/**
+ * @brief Tracks the first extremum of one ordered sequence of stored values.
+ * @tparam Maximum True for argmax, false for argmin.
+ * @tparam T Element type, including the complex component pair when present.
+ * @tparam HasGaps True when the storage can omit logical zeros.
+ */
+template <bool Maximum, class T, bool HasGaps> struct Slice {
+  T best{};
+  std::size_t index = 0;
+
+  /** @brief Seeds from position zero, then replaces only on a strict
+   * improvement or the first NaN. */
+  void add(std::size_t i, const T &value) {
+    if (i == 0 ||
+        (!is_nan(best) && (is_nan(value) || (Maximum ? less(best, value)
+                                                     : less(value, best))))) {
+      best = value;
+      index = i;
+    }
+  }
+
+  /** @brief Returns the selected index after visiting every dense entry. */
+  std::size_t result(std::size_t) const { return index; }
+};
+
+/**
+ * @brief Includes the first implicit zero of each gap in a diagonal or CSR
+ * slice. Visiting candidates in index order resolves ties with stored zeros.
+ */
+template <bool Maximum, class T>
+struct Slice<Maximum, T, true> : Slice<Maximum, T, false> {
+  using DenseSlice = Slice<Maximum, T, false>;
+  std::size_t next = 0;
+
+  /** @brief Accounts for any skipped zeros before the next stored value. */
+  void add(std::size_t i, const T &value) {
+    if (next < i) {
+      DenseSlice::add(next, T{});
+    }
+    DenseSlice::add(i, value);
+    next = i + 1;
+  }
+
+  /** @brief Includes a trailing gap or an entirely empty storage slice. */
+  std::size_t result(std::size_t length) {
+    if (next < length) {
+      DenseSlice::add(next, T{});
+    }
+    return this->index;
+  }
+};
+
+/** @brief Feeds logical coordinates and their stored values to the reduction.
+ */
+struct Collect {
+  /** @brief Uses the stored slot supplied by the shared traversal. */
+  template <class A, class Reduction>
+  static void apply(NumpyMathDetail::Position p, const A &a, Reduction &out) {
+    out.add(p.row, p.col, NumpyMathDetail::read_stored(a, p));
+  }
+
+  /** @brief Uses the fixed coordinates and storage slot of the template
+   * traversal. */
+  template <std::size_t Row, std::size_t Col, std::size_t Slot, class A,
+            class Reduction>
+  static void apply(const A &a, Reduction &out) {
+    out.add(Row, Col, NumpyMathDetail::read_stored<Row, Col, Slot>(a));
+  }
+};
+
+/**
+ * @brief Reduces each slice in a single row-major visit to stored entries.
+ * @tparam Direction Axis determining the number and length of the slices.
+ * @tparam Maximum True to find maxima, false to find minima.
+ * @tparam A Dense, diagonal or sparse input matrix type.
+ */
+template <Axis Direction, bool Maximum, class A> struct Reduction {
+  using T = typename A::Value_Complex_Type;
+  static constexpr std::size_t count = Direction == Axis::axis0   ? A::COLS
+                                       : Direction == Axis::axis1 ? A::ROWS
+                                                                  : 1;
+  static constexpr std::size_t length = Direction == Axis::axis0 ? A::ROWS
+                                        : Direction == Axis::axis1
+                                            ? A::COLS
+                                            : A::ROWS * A::COLS;
+  static_assert(length > 0,
+                "argmax and argmin require a nonempty reduction axis.");
+  using SliceType =
+      Slice<Maximum, T,
+            !std::is_same<typename A::Matrix_Type, DefDense>::value>;
+  std::array<SliceType, count> slices{};
+
+  /** @brief Collects one extremum for each output position. */
+  explicit Reduction(const A &a) {
+    NumpyMathDetail::visit_stored<Collect>(a, *this);
+  }
+
+  /** @brief Converts a logical coordinate to its slice and index within it. */
+  void add(std::size_t row, std::size_t col, const T &value) {
+    const auto slice = Direction == Axis::axis0   ? col
+                       : Direction == Axis::axis1 ? row
+                                                  : 0;
+    const auto i = Direction == Axis::axis0   ? row
+                   : Direction == Axis::axis1 ? col
+                                              : row * A::COLS + col;
+    slices[slice].add(i, value);
+  }
+
+  /** @brief Resolves any trailing implicit zeros and returns the slice index.
+   */
+  std::size_t result(std::size_t slice) { return slices[slice].result(length); }
+};
+
+/** @brief Returns the first extremum index in each column or row of the input.
+ */
+template <Axis Direction, bool Maximum, class A>
+inline auto along(const A &a)
+    -> DenseMatrix_Type<std::size_t, Direction == Axis::axis0 ? 1 : A::ROWS,
+                        Direction == Axis::axis0 ? A::COLS : 1> {
+  using Collector = Reduction<Direction, Maximum, A>;
+  Collector reduction(a);
+  DenseMatrix_Type<std::size_t, Direction == Axis::axis0 ? 1 : A::ROWS,
+                   Direction == Axis::axis0 ? A::COLS : 1>
+      out;
+  Base::Matrix::IndexRange::apply<Collector::count>([&](std::size_t i) {
+    out(Direction == Axis::axis0 ? 0 : i, Direction == Axis::axis0 ? i : 0) =
+        reduction.result(i);
+  });
+  return out;
+}
+
+} // namespace ArgExtremumOperation
+
+/**
+ * @brief Finds the first maximum in logical row-major order, with NaNs first.
+ * @param a Nonempty dense, diagonal or sparse vector or matrix.
+ * @return Zero-based flat index (row * number of columns + column).
+ */
+template <class A> inline std::size_t argmax(const A &a) {
+  return ArgExtremumOperation::Reduction<ArgExtremumOperation::Axis::flat, true,
+                                         A>(a)
+      .result(0);
+}
+
+/**
+ * @brief Finds the first minimum in logical row-major order, with NaNs first.
+ * @param a Nonempty dense, diagonal or sparse vector or matrix.
+ * @return Zero-based flat index (row * number of columns + column).
+ */
+template <class A> inline std::size_t argmin(const A &a) {
+  return ArgExtremumOperation::Reduction<ArgExtremumOperation::Axis::flat,
+                                         false, A>(a)
+      .result(0);
+}
+
+/**
+ * @brief Finds the row index of the first maximum in each column.
+ * @param a Input with at least one row.
+ * @return A 1-by-COLS dense row vector of zero-based indices.
+ */
+template <class A>
+inline auto argmax_axis0(const A &a)
+    -> DenseMatrix_Type<std::size_t, 1, A::COLS> {
+  return ArgExtremumOperation::along<ArgExtremumOperation::Axis::axis0, true>(
+      a);
+}
+
+/**
+ * @brief Finds the column index of the first maximum in each row.
+ * @param a Input with at least one column.
+ * @return A ROWS-by-1 dense column vector of zero-based indices.
+ */
+template <class A>
+inline auto argmax_axis1(const A &a)
+    -> DenseMatrix_Type<std::size_t, A::ROWS, 1> {
+  return ArgExtremumOperation::along<ArgExtremumOperation::Axis::axis1, true>(
+      a);
+}
+
+/**
+ * @brief Finds the row index of the first minimum in each column.
+ * @param a Input with at least one row.
+ * @return A 1-by-COLS dense row vector of zero-based indices.
+ */
+template <class A>
+inline auto argmin_axis0(const A &a)
+    -> DenseMatrix_Type<std::size_t, 1, A::COLS> {
+  return ArgExtremumOperation::along<ArgExtremumOperation::Axis::axis0, false>(
+      a);
+}
+
+/**
+ * @brief Finds the column index of the first minimum in each row.
+ * @param a Input with at least one column.
+ * @return A ROWS-by-1 dense column vector of zero-based indices.
+ */
+template <class A>
+inline auto argmin_axis1(const A &a)
+    -> DenseMatrix_Type<std::size_t, A::ROWS, 1> {
+  return ArgExtremumOperation::along<ArgExtremumOperation::Axis::axis1, false>(
+      a);
+}
+
 /* Nonzero coordinates */
 
 /**

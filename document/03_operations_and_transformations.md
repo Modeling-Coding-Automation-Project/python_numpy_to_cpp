@@ -275,3 +275,27 @@ auto values = interp(query, xp, fp);  // [[10, 12, 14], [11, 8, 8]]
 ```
 
 `x` には整数または実数のスカラー、密行列、対角行列、疎行列を渡せます。スカラー入力にはスカラー、行列入力には同じ形状の密行列を返します。補間値の型は `double` です。`fp` が複素数なら、実部と虚部を個別に補間した `Complex<double>` が各点の値になります。[C++ サンプル](../sample/math_operation.cpp)・[Python サンプル](../sample/math_operation.py)
+
+---
+
+## 3.13 最大・最小要素の位置
+
+`argmax(A)` と `argmin(A)` は、最大値・最小値が最初に現れる位置を 0 始まりの `std::size_t` で返します。行列全体を調べるときは NumPy と同じく行ごとに左から右へ読みます。`M` 行 `N` 列の行列で、位置 `(i, j)` に対応する添字は `i * N + j` です。[NumPy の argmax](https://numpy.org/doc/stable/reference/generated/numpy.argmax.html)・[NumPy の argmin](https://numpy.org/doc/stable/reference/generated/numpy.argmin.html)
+
+| C++ API | 調べる方向 | 戻り値 |
+|---|---|---|
+| `argmax(A)` / `argmin(A)` | 全要素を行優先順に調べる | 行列全体での添字 |
+| `argmax_axis0(A)` / `argmin_axis0(A)` | 各列を上から下へ調べる | 行番号を並べた `1×N` の密行列 |
+| `argmax_axis1(A)` / `argmin_axis1(A)` | 各行を左から右へ調べる | 列番号を並べた `M×1` の密行列 |
+
+軸別の戻り値は `std::size_t` の行・列ベクトルです。NumPy で 2 次元配列に `axis=0` または `axis=1` と `keepdims=True` を指定したときと同じ形状になります。
+
+```cpp
+const auto scores = make_DenseMatrix<2, 3>(4, 9, -2, 9, -2, 9);
+const auto highest = argmax(scores);        // 1 (first 9 at (0, 1))
+const auto lowest = argmin(scores);         // 2 (first -2 at (0, 2))
+const auto rows = argmax_axis0(scores);     // [[1, 0, 1]]
+const auto cols = argmin_axis1(scores);     // [[2], [1]]
+```
+
+密行列・対角行列・疎行列を扱い、格納を省いた位置も値 0 として比較します。同じ値が並ぶときは走査順で最初の位置を選びます。探索範囲に NaN があると、最大・最小のどちらも最初の NaN の位置を返します。複素数は実部、実部が等しければ虚部の順に比較し、いずれかの成分が NaN ならその要素を NaN として扱います。行列全体を調べる場合は少なくとも 1 要素、軸を指定する場合はその軸の長さが 1 以上必要です。この条件はコンパイル時に確認されます。[C++ サンプル](../sample/math_operation.cpp)・[Python サンプル](../sample/math_operation.py)
