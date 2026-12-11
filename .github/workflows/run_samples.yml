@@ -144,3 +144,14 @@ jobs:
         diff -u "$RUNNER_TEMP/math_operation.py.txt" "$RUNNER_TEMP/math_operation.cpp.txt"
 
         '
+    - name: Run random generator samples
+      shell: bash
+      run: |
+        /opt/venv_py_sim_manager/bin/python3 ./sample/random_generator.py
+        g++ -std=c++11 -O2 -Wall -Wextra -Werror \
+          -I ./python_numpy -I ./base_matrix \
+          -I ./external_libraries/python_math_to_cpp/base_math \
+          -I ./external_libraries/python_math_to_cpp/python_math \
+          -I ./external_libraries/base_utility_cpp/base_utility \
+          ./sample/random_generator.cpp -o "$RUNNER_TEMP/random_generator"
+        "$RUNNER_TEMP/random_generator"

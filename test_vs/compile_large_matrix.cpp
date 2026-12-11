@@ -23,6 +23,15 @@ using Dense = PythonNumpy::DenseMatrix_Type<double, 500, 500>;
 using Diag = PythonNumpy::DiagMatrix_Type<double, 500>;
 
 /**
+ * @brief Instantiates a 500-by-500 draw through the public random generator.
+ * @param generator Seeded engine whose state advances with each draw.
+ * @return Dense matrix of single-precision uniforms in row-major draw order.
+ */
+FloatDense random_values(Random_Generator &generator) {
+  return generator.random<500, 500, float>();
+}
+
+/**
  * @brief Checks the result types and code generation of large matrix operators.
  *
  * Explicit instantiation requires the compiler to build each operator for the

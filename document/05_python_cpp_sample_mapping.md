@@ -11,6 +11,7 @@
 | `concatenation.py` | `concatenation.cpp` | 縦横連結、block、tile |
 | [matrix_action.py](../sample/matrix_action.py) | [matrix_action.cpp](../sample/matrix_action.cpp) | reshape、部分置換、ノルム、要素積、内積、挿入位置の探索、条件選択、非ゼロ位置 |
 | [math_operation.py](../sample/math_operation.py) | [math_operation.cpp](../sample/math_operation.cpp) | 有限値・無限大・NaN の判定、範囲制限、差分、累積和、最大・最小要素の位置、線形補間、畳み込み |
+| [random_generator.py](../sample/random_generator.py) | [random_generator.cpp](../sample/random_generator.cpp) | シードの再現、正規乱数、一様整数、非復元抽出 |
 | `left_divide.py` | `left_divide.cpp` | 連立方程式 `solve` |
 | `inverse.py` | `inverse.cpp` | 逆行列 `inv` |
 | `cholesky.py` | `cholesky.cpp` | Cholesky 分解 |
