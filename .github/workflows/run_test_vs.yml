@@ -50,34 +50,28 @@ jobs:
         '
     - name: Compile large public matrix operations
       if: matrix.define == '' && matrix.cxxflags == ''
-      run: |
-        for group in 1 2 3 4; do
-          g++ -std=c++11 -O2 -Wall -Wextra -Werror -DLARGE_MATRIX_TEST_GROUP=$group \
-            -I ./python_numpy -I ./base_matrix \
-            -I ./external_libraries/python_math_to_cpp/base_math \
-            -I ./external_libraries/python_math_to_cpp/python_math \
-            -I ./external_libraries/base_utility_cpp/base_utility \
-            -c ./test_vs/compile_large_matrix.cpp -o "$RUNNER_TEMP/large_matrix_$group.o"
-        done
-
+      run: "for group in 1 2 3 4; do\n  g++ -std=c++11 -O2 -Wall -Wextra -Werror -DLARGE_MATRIX_TEST_GROUP=$group\
+        \ \\\n    -I ./python_numpy -I ./base_matrix \\\n    -I ./external_libraries/python_math_to_cpp/base_math\
+        \ \\\n    -I ./external_libraries/python_math_to_cpp/python_math \\\n    -I\
+        \ ./external_libraries/base_utility_cpp/base_utility \\\n    -c ./test_vs/compile_large_matrix.cpp\
+        \ -o \"$RUNNER_TEMP/large_matrix_$group.o\"\ndone\n"
   large-matrix-msvc:
     runs-on: windows-latest
+
     steps:
     - uses: actions/checkout@v7
       with:
         submodules: recursive
     - name: Compile large public matrix operations with MSVC
       shell: cmd
-      run: |
-        @echo off
-        set "MATRIX_VS_PATH="
-        for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "MATRIX_VS_PATH=%%I"
-        if not defined MATRIX_VS_PATH exit /b 1
-        call "%MATRIX_VS_PATH%\Common7\Tools\VsDevCmd.bat" -no_logo -arch=x64 -host_arch=x64 || exit /b 1
-        for %%G in (1 2 3 4) do (
-          cl /nologo /std:c++14 /O2 /W4 /WX /EHsc /bigobj /permissive- /c /DLARGE_MATRIX_TEST_GROUP=%%G ^
-            /Ipython_numpy /Ibase_matrix /Iexternal_libraries/python_math_to_cpp/base_math ^
-            /Iexternal_libraries/python_math_to_cpp/python_math /Iexternal_libraries/base_utility_cpp/base_utility ^
-            "/Fo%RUNNER_TEMP%\large_matrix_%%G.obj" test_vs\compile_large_matrix.cpp
-          if errorlevel 1 exit /b 1
-        )
+      run: "@echo off\nset \"MATRIX_VS_PATH=\"\nfor /f \"usebackq delims=\" %%I in\
+        \ (`\"%ProgramFiles(x86)%\\Microsoft Visual Studio\\Installer\\vswhere.exe\"\
+        \ -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64\
+        \ -property installationPath`) do set \"MATRIX_VS_PATH=%%I\"\nif not defined\
+        \ MATRIX_VS_PATH exit /b 1\ncall \"%MATRIX_VS_PATH%\\Common7\\Tools\\VsDevCmd.bat\"\
+        \ -no_logo -arch=x64 -host_arch=x64 || exit /b 1\nfor %%G in (1 2 3 4) do\
+        \ (\n  cl /nologo /std:c++14 /O2 /W4 /WX /EHsc /bigobj /permissive- /c /DLARGE_MATRIX_TEST_GROUP=%%G\
+        \ ^\n    /Ipython_numpy /Ibase_matrix /Iexternal_libraries/python_math_to_cpp/base_math\
+        \ ^\n    /Iexternal_libraries/python_math_to_cpp/python_math /Iexternal_libraries/base_utility_cpp/base_utility\
+        \ ^\n    \"/Fo%RUNNER_TEMP%\\large_matrix_%%G.obj\" test_vs\\compile_large_matrix.cpp\n\
+        \  if errorlevel 1 exit /b 1\n)\n"
