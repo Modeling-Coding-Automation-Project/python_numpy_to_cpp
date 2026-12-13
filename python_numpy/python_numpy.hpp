@@ -15,6 +15,7 @@
 #include "python_numpy_linalg_solver.hpp"
 #include "python_numpy_math.hpp"
 #include "python_numpy_random.hpp"
+#include "python_numpy_sorting_searching_and_counting.hpp"
 #include "python_numpy_templates.hpp"
 #include "python_numpy_transpose_operation.hpp"
 

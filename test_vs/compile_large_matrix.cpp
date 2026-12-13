@@ -161,6 +161,37 @@ auto coordinates(const FloatDense &a) -> decltype(nonzero(a)) {
 }
 
 /**
+ * @brief Instantiates sorting along the contiguous and strided axes.
+ * @param a Matrix whose rows are sorted in place.
+ * @return Column-wise ordering of the sorted matrix.
+ */
+auto sorted_columns(FloatDense &a) -> decltype(argsort_axis0(a)) {
+  a.sort();
+  return argsort_axis0(a);
+}
+
+/**
+ * @brief Checks fixed-size partitioning and stable sorting across two keys.
+ * @param a Matrix supplying the primary key.
+ * @param b Matrix supplying partitioned secondary keys.
+ * @return A dense index matrix with one permutation per row.
+ */
+auto ordered_indices(const FloatDense &a, const FloatDense &b)
+    -> decltype(lexsort(b, a)) {
+  return lexsort(partition(b, 250), a);
+}
+
+/**
+ * @brief Instantiates counting, extraction and NaN-aware reductions at scale.
+ * @param a Matrix to scan in logical row-major order.
+ * @param mask Fixed sparse selection pattern.
+ * @return Nonzero and selected counts plus the first maximum's flat index.
+ */
+std::size_t masked_count(const FloatDense &a, const Sparse &mask) {
+  return count_nonzero(a) + extract(mask, a).count + nanargmax(a);
+}
+
+/**
  * @brief Instantiates both flat extremum-index reductions on a dense matrix.
  *
  * @param a Input dense matrix.

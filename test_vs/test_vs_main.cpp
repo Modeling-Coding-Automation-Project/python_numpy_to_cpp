@@ -1,5 +1,6 @@
 ﻿#include "check_base_matrix.hpp"
 #include "check_python_numpy.hpp"
+#include "check_sorting_searching_and_counting.hpp"
 #include "check_static_sparse.hpp"
 
 
@@ -24,6 +25,7 @@ int main() {
     check_large_numpy_traversal();
 #endif
 
+    SortingSearchingAndCountingTests::run_all();
     StaticSparseTests::run_all();
 
 

@@ -11,6 +11,7 @@
 | `concatenation.py` | `concatenation.cpp` | 縦横連結、block、tile |
 | [matrix_action.py](../sample/matrix_action.py) | [matrix_action.cpp](../sample/matrix_action.cpp) | reshape、部分置換、ノルム、要素積、内積、挿入位置の探索、条件選択、非ゼロ位置 |
 | [math_operation.py](../sample/math_operation.py) | [math_operation.cpp](../sample/math_operation.cpp) | 有限値・無限大・NaN の判定、範囲制限、差分、累積和、最大・最小要素の位置、線形補間、畳み込み |
+| [sorting_searching_and_counting.py](../sample/sorting_searching_and_counting.py) | [sorting_searching_and_counting.cpp](../sample/sorting_searching_and_counting.cpp) | [並べ替え・探索・カウント](./06_sorting_searching_and_counting.md) |
 | [random_generator.py](../sample/random_generator.py) | [random_generator.cpp](../sample/random_generator.cpp) | シードの再現、正規乱数、一様整数、非復元抽出 |
 | `left_divide.py` | `left_divide.cpp` | 連立方程式 `solve` |
 | `inverse.py` | `inverse.cpp` | 逆行列 `inv` |
@@ -44,10 +45,18 @@
 | `E = C * D`（要素積） | `element_wise_multiply(E, C, D)` |
 | `np.sum(A * B)`（同じ形状の実数行列） | `inner_product(A, B)` |
 | `np.dot(a, b)` | `dot(a, b)` |
+| `np.sort(A)` / `A.sort()` | `sort(A)` / `A.sort()`（密行列を直接更新） |
+| `np.argsort(A, kind="stable")` / `np.lexsort((x, y))` | `argsort(A)` / `lexsort(x, y)` |
+| `np.sort_complex(A)` | `sort_complex(A)` |
+| `np.partition(A, k)` / `np.argpartition(A, k)` | `partition(A, k)` / `argpartition(A, k)` |
 | `np.searchsorted(a, v)` / `np.searchsorted(a, v, side="right")` | `searchsorted(a, v)` / `searchsorted_right(a, v)` |
 | `np.where(condition, x, y)` | `where(condition, x, y)` |
 | `np.nonzero(A)` | `nonzero(A)`（有効件数は戻り値の `count`） |
+| `np.argwhere(A)` / `np.flatnonzero(A)` | `argwhere(A)` / `flatnonzero(A)` |
+| `np.extract(condition, A)` | `extract(condition, A)` |
+| `np.count_nonzero(A)` | `count_nonzero(A)` |
 | `np.argmax(A)` / `np.argmin(A)` | `argmax(A)` / `argmin(A)` |
+| `np.nanargmax(A)` / `np.nanargmin(A)` | `nanargmax(A)` / `nanargmin(A)` |
 | `np.argmax(A, axis=0)` / `np.argmin(A, axis=0)` | `argmax_axis0(A)` / `argmin_axis0(A)`（行ベクトル） |
 | `np.argmax(A, axis=1)` / `np.argmin(A, axis=1)` | `argmax_axis1(A)` / `argmin_axis1(A)`（列ベクトル） |
 | `np.linalg.solve(A,C)` | `make_LinalgSolver<...>().solve(A,C)` |
