@@ -15,6 +15,7 @@ C++11
 ## 実装済み機能
 
 - 行列の和、差、積、結合
+- [並べ替え・探索・カウント](./document/06_sorting_searching_and_counting.md)
 - GMRES(k)法による左除算、逆行列
 - コレスキー分解
 - LU分解、行列式

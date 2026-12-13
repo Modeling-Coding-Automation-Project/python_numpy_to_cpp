@@ -122,6 +122,9 @@
     <ClInclude Include="check_python_numpy.hpp">
       <Filter>ヘッダー ファイル</Filter>
     </ClInclude>
+    <ClInclude Include="check_sorting_searching_and_counting.hpp">
+      <Filter>ヘッダー ファイル</Filter>
+    </ClInclude>
     <ClInclude Include="..\python_numpy\python_numpy_base_simplification.hpp">
       <Filter>リソース ファイル</Filter>
     </ClInclude>
@@ -141,6 +144,9 @@
       <Filter>リソース ファイル</Filter>
     </ClInclude>
     <ClInclude Include="..\python_numpy\python_numpy_random.hpp">
+      <Filter>リソース ファイル</Filter>
+    </ClInclude>
+    <ClInclude Include="..\python_numpy\python_numpy_sorting_searching_and_counting.hpp">
       <Filter>リソース ファイル</Filter>
     </ClInclude>
     <ClInclude Include="check_static_sparse.hpp">

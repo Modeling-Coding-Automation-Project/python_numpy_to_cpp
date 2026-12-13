@@ -1,6 +1,6 @@
 # 03. 行列操作と数学関数
 
-この章では、行列の演算・変形、ベクトルの畳み込み、要素ごとの判定や条件選択を扱います。
+この章では、行列の演算・変形、数学関数、乱数生成を扱います。条件選択や最大・最小要素の位置については、[並べ替え・探索・カウント](./06_sorting_searching_and_counting.md) を参照してください。
 
 ## 3.1 基本演算と表示
 
@@ -244,23 +244,7 @@ auto total = cumsum_axis1(A);   // [[1, 5, 14], [2, 9, 20]]
 
 ---
 
-## 3.11 挿入位置の探索・条件選択・非ゼロ要素の位置
-
-`searchsorted(a, v)` は昇順の密な行・列ベクトル `a` に値 `v` を挿入する位置を 0 始まりで返します。`a` に NaN があれば末尾に並べます。同値が並ぶときは先頭位置、`searchsorted_right(a, v)` はその直後の位置を返します。`v` は `a` と同じ要素型のスカラーまたは行列で、行列を渡すと同じ形状の添字行列が得られます。
-
-```cpp
-auto a = make_DenseMatrix<1, 4>(1, 3, 3, 7);
-auto left = searchsorted(a, 3);          // 1
-auto right = searchsorted_right(a, 3);   // 3
-```
-
-`where(condition, x, y)` は、条件行列の各要素が非ゼロなら `x`、ゼロなら `y` を選び、条件と同じ形状の密行列を返します。`x` と `y` は同じ要素型とし、それぞれスカラーか条件と同じ形状の行列を渡します。
-
-`auto p = nonzero(A);` は、非ゼロ要素の位置を行優先順に集めます。ベクトルなら `p.indices[k]`、2 次元行列なら `(p.rows[k], p.cols[k])` が 0 始まりの位置です。結果の配列では `0 <= k < p.count` の範囲を使います。[C++ サンプル](../sample/matrix_action.cpp)・[Python サンプル](../sample/matrix_action.py)
-
----
-
-## 3.12 1 次元の線形補間
+## 3.11 1 次元の線形補間
 
 `interp(x, xp, fp)` は、隣り合う観測点 `(xp[i], fp[i])` を直線で結び、位置 `x` での値を求めます。NumPy の3引数形式に対応し、観測範囲より左では `fp` の先頭の値、右では末尾の値を返します。観測点が1点なら、どの位置でもその値になります。[NumPy の interp](https://numpy.org/doc/stable/reference/generated/numpy.interp.html)
 
@@ -278,31 +262,7 @@ auto values = interp(query, xp, fp);  // [[10, 12, 14], [11, 8, 8]]
 
 ---
 
-## 3.13 最大・最小要素の位置
-
-`argmax(A)` と `argmin(A)` は、最大値・最小値が最初に現れる位置を 0 始まりの `std::size_t` で返します。行列全体を調べるときは NumPy と同じく行ごとに左から右へ読みます。`M` 行 `N` 列の行列で、位置 `(i, j)` に対応する添字は `i * N + j` です。[NumPy の argmax](https://numpy.org/doc/stable/reference/generated/numpy.argmax.html)・[NumPy の argmin](https://numpy.org/doc/stable/reference/generated/numpy.argmin.html)
-
-| C++ API | 調べる方向 | 戻り値 |
-|---|---|---|
-| `argmax(A)` / `argmin(A)` | 全要素を行優先順に調べる | 行列全体での添字 |
-| `argmax_axis0(A)` / `argmin_axis0(A)` | 各列を上から下へ調べる | 行番号を並べた `1×N` の密行列 |
-| `argmax_axis1(A)` / `argmin_axis1(A)` | 各行を左から右へ調べる | 列番号を並べた `M×1` の密行列 |
-
-軸別の戻り値は `std::size_t` の行・列ベクトルです。NumPy で 2 次元配列に `axis=0` または `axis=1` と `keepdims=True` を指定したときと同じ形状になります。
-
-```cpp
-const auto scores = make_DenseMatrix<2, 3>(4, 9, -2, 9, -2, 9);
-const auto highest = argmax(scores);        // 1 (first 9 at (0, 1))
-const auto lowest = argmin(scores);         // 2 (first -2 at (0, 2))
-const auto rows = argmax_axis0(scores);     // [[1, 0, 1]]
-const auto cols = argmin_axis1(scores);     // [[2], [1]]
-```
-
-密行列・対角行列・疎行列を扱い、格納を省いた位置も値 0 として比較します。同じ値が並ぶときは走査順で最初の位置を選びます。探索範囲に NaN があると、最大・最小のどちらも最初の NaN の位置を返します。複素数は実部、実部が等しければ虚部の順に比較し、いずれかの成分が NaN ならその要素を NaN として扱います。行列全体を調べる場合は少なくとも 1 要素、軸を指定する場合はその軸の長さが 1 以上必要です。この条件はコンパイル時に確認されます。[C++ サンプル](../sample/math_operation.cpp)・[Python サンプル](../sample/math_operation.py)
-
----
-
-## 3.14 乱数生成器 `Random_Generator`
+## 3.12 乱数生成器 `Random_Generator`
 
 `PythonNumpy::default_rng(seed)` で生成器を一度作り、サンプルが必要なときに同じオブジェクトを使います。たとえばセンサー3個のノイズを2回分作る場合、Python の `rng.normal(0, 0.25, size=(2, 3))` に対応する呼び出しは次のとおりです。
 

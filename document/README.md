@@ -6,9 +6,10 @@ NumPy のコードを C++ に移すときは「使い方とサンプル」を、
 
 1. [位置づけと最短スタート](./01_scope_and_quickstart.md) — ヘッダーの読み込みからサンプルの実行まで
 2. [行列の定義と生成](./02_matrix_definition.md) — 密行列・対角行列・疎行列の作り方
-3. [行列操作と数学関数](./03_operations_and_transformations.md) — 積、転置、連結、reshape、置換、ノルム、畳み込み、差分、累積和、線形補間、挿入位置の探索、条件選択
+3. [行列操作と数学関数](./03_operations_and_transformations.md) — 積、転置、連結、reshape、置換、ノルム、畳み込み、差分、累積和、線形補間、乱数生成
 4. [線形代数ソルバの使い方](./04_linear_algebra_samples.md) — 連立一次方程式、逆行列、コレスキー分解、QR 分解、固有値・固有ベクトル
 5. [Python と C++ のサンプル対応表](./05_python_cpp_sample_mapping.md) — NumPy の式に対応する C++ API とコード例
+6. [並べ替え・探索・カウント](./06_sorting_searching_and_counting.md) — ソートと順位、最大・最小の位置、条件抽出、非ゼロ要素の位置と個数
 
 ## 線形代数アルゴリズム
 
@@ -27,5 +28,5 @@ NumPy のコードを C++ に移すときは「使い方とサンプル」を、
 
 | サブモジュール | 役割 |
 | --- | --- |
-| [base_utility_cpp](../external_libraries/base_utility_cpp/) | ゼロ割回避、ゼロ近傍の判定、配列コピーなどの共通処理 |
+| [base_utility_cpp](../external_libraries/base_utility_cpp/) | 固定長配列のソート、ゼロ割回避、ゼロ近傍の判定、配列コピーなどの共通処理 |
 | [python_math_to_cpp](../external_libraries/python_math_to_cpp/) | 平方根、三角関数、指数関数などの数値計算 |

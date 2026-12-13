@@ -253,6 +253,11 @@ inline Result transpose(const A &a, std::false_type) {
  */
 template <typename T, std::size_t M, std::size_t N>
 class Matrix<DefDense, T, M, N> {
+  // Preserve packed-bit proxy references when vector storage is selected.
+  using Storage = Base::Matrix::Matrix<T, M, N>;
+  using Reference = decltype(std::declval<Storage &>()(0, 0));
+  using ConstReference = decltype(std::declval<const Storage &>()(0, 0));
+
 public:
   /* Type */
   using Value_Type = typename UnderlyingType<T>::Type;
@@ -436,7 +441,7 @@ public:
    * @note If the index is out of bounds, it is clamped to the maximum valid
    * index (ROWS * COLS - 1).
    */
-  T &operator()(std::size_t index) {
+  Reference operator()(std::size_t index) {
     if (index >= ROWS * COLS) {
       index = ROWS * COLS - 1;
     }
@@ -451,12 +456,12 @@ public:
    * @brief Retrieves the element at the specified index in the matrix.
    *
    * @param index The zero-based index (must be less than ROWS * COLS).
-   * @return const T& The value at the specified index.
+   * @return The stored reference, or a value for packed boolean storage.
    *
    * @note If the index is out of bounds, it is clamped to the maximum valid
    * index (ROWS * COLS - 1).
    */
-  const T &operator()(std::size_t index) const {
+  ConstReference operator()(std::size_t index) const {
     if (index >= ROWS * COLS) {
       index = ROWS * COLS - 1;
     }
@@ -468,12 +473,10 @@ public:
   }
 
   /**
-   * @brief Retrieves the number of elements in the matrix.
-   *
-   * @return std::size_t The total number of elements in the matrix (ROWS *
-   * COLS).
+   * @brief Accesses a writable dense entry by row and column.
+   * @return A reference or a packed-bit proxy for boolean vector storage.
    */
-  T &operator()(std::size_t row, std::size_t col) {
+  Reference operator()(std::size_t row, std::size_t col) {
     if (row >= ROWS) {
       row = ROWS - 1;
     }
@@ -488,12 +491,12 @@ public:
    *
    * @param col The zero-based column index (must be less than COLS).
    * @param row The zero-based row index (must be less than ROWS).
-   * @return const T& The value at the specified column and row.
+   * @return The stored reference, or a value for packed boolean storage.
    *
    * @note If the indices are out of bounds, they are clamped to the maximum
    * valid index.
    */
-  const T &operator()(std::size_t row, std::size_t col) const {
+  ConstReference operator()(std::size_t row, std::size_t col) const {
     if (row >= ROWS) {
       row = ROWS - 1;
     }
@@ -508,12 +511,13 @@ public:
    *
    * @param col The zero-based column index (must be less than COLS).
    * @param row The zero-based row index (must be less than ROWS).
-   * @return T& A reference to the value at the specified column and row.
+   * @return A reference or a packed-bit proxy for boolean vector storage.
    *
    * @note This method is fast but may cause segmentation faults if indices are
    * out of bounds.
    */
-  inline T &unsafe_access(const std::size_t &row, const std::size_t &col) {
+  inline Reference unsafe_access(const std::size_t &row,
+                                 const std::size_t &col) {
 
     return this->matrix(col)[row];
   }
@@ -523,14 +527,13 @@ public:
    *
    * @param col The zero-based column index (must be less than COLS).
    * @param row The zero-based row index (must be less than ROWS).
-   * @return const T& A constant reference to the value at the specified column
-   * and row.
+   * @return The stored reference, or a value for packed boolean storage.
    *
    * @note This method is fast but may cause segmentation faults if indices are
    * out of bounds.
    */
-  inline const T &unsafe_access(const std::size_t &row,
-                                const std::size_t &col) const {
+  inline ConstReference unsafe_access(const std::size_t &row,
+                                      const std::size_t &col) const {
     return this->matrix(col)[row];
   }
 
@@ -645,6 +648,9 @@ public:
    * @param value The value to fill all elements with.
    */
   inline void fill(const T &value) { this->matrix.fill(value); }
+
+  /** @brief Sorts a vector or each matrix row in ascending order in place. */
+  void sort();
 
 public:
   /* Variable */
