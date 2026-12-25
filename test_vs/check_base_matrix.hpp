@@ -1,9 +1,11 @@
 ﻿#ifndef CHECK_BASE_MATRIX_HPP_
 #define CHECK_BASE_MATRIX_HPP_
 
+#include <cmath>
 #include <cstring>
 #include <type_traits>
 #include <iostream>
+#include <limits>
 #include <tuple>
 
 #include "MCAP_tester.hpp"
@@ -24,6 +26,7 @@ public:
     void check_dense_product_order(void);
     void check_dense_diag_integral_arithmetic(void);
     void check_lu_decomposition(void);
+    void check_compiled_sparse_lu(void);
     void check_gmres_k_and_inverse(void);
     void check_matrix_transpose_multiply(void);
     void check_determinant_and_trace(void);
@@ -55,6 +58,8 @@ void CheckBaseMatrix<T>::calc(void) {
     check_dense_product_order();
 
     check_lu_decomposition();
+
+    check_compiled_sparse_lu();
 
     check_gmres_k_and_inverse();
 
@@ -501,6 +506,18 @@ inline void check_dense_diag_custom_scalar() {
     tester.throw_error_if_test_failed();
 }
 
+/** @brief Distinguishes consecutive corrections for the scalar system -2x = 1. */
+template <typename T, class Solver, class Input>
+void check_lu_refinement_passes(MCAPTester<T>& tester, const Solver& lu, const Input& a) {
+    const Base::Matrix::Vector<T, 1> rhs{1}, initial{T(1e20)};
+    // The first residual loses the unit term to rounding. Only the second
+    // pass, starting from zero, can recover the exact solution.
+    tester.expect_near(lu.template refine<1>(a, rhs, initial)[0], T(0), T(0),
+        "First correction cancels the large initial estimate.");
+    tester.expect_near(lu.template refine<2>(a, rhs, initial)[0], T(-0.5), T(0),
+        "Second correction uses the estimate from the first pass.");
+}
+
 template <typename T>
 void CheckBaseMatrix<T>::check_lu_decomposition(void) {
     using namespace Base::Matrix;
@@ -539,12 +556,292 @@ void CheckBaseMatrix<T>::check_lu_decomposition(void) {
     tester.expect_near(xx.data, xx_answer.data, NEAR_LIMIT_STRICT,
         "check LU Decomposition solve.");
 
+    const Vector<T, 3> initial;
+    tester.expect_near(lu.template refine<0>(H, b, xx).data, xx.data, T(0),
+        "Zero corrections preserve the initial estimate.");
+    tester.expect_near(lu.template refine<1>(H, b, initial).data, xx.data, T(0),
+        "One correction from zero solves the pivoted system.");
+    tester.expect_near(lu.template refine<2, double>(H, b, initial).data,
+        lu.template refine<double>(H, b, initial, 2).data, T(0),
+        "Compile-time and runtime correction counts agree with double residuals.");
+
     T det = lu.get_determinant();
 
     T det_answer = -95.0F;
     tester.expect_near(det, det_answer, NEAR_LIMIT_STRICT,
         "check Matrix determinant.");
 
+    // A single column has no entries below the unit diagonal.
+    Matrix<T, 1, 1> single;
+    single(0, 0) = T(-2);
+    LUDecomposition<T, 1> scalar;
+    scalar.solve(single);
+    tester.expect_near(scalar.get_L()(0, 0), T(1), T(0), "1x1 L");
+    tester.expect_near(scalar.get_U()(0, 0), T(-2), T(0), "1x1 U");
+    tester.expect_near(scalar.get_P()(0, 0), T(1), T(0), "1x1 P");
+    tester.expect_near(scalar.get_determinant(), T(-2), T(0), "1x1 determinant");
+    check_lu_refinement_passes(tester, scalar, single);
+    scalar.division_min = T(3);
+    scalar.solve(single);
+    tester.expect_near(scalar.get_determinant(), T(0), T(0),
+        "A rejected nonzero pivot gives a zero determinant.");
+    const Vector<T, 1> estimate({ T(3) });
+    tester.expect_near(scalar.template refine<2>(single, estimate, estimate).data,
+        estimate.data, T(0), "Invalid factors leave the estimate unchanged.");
+
+#ifndef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
+    // Cross the shared traversal threshold with a partial final pack. Keep
+    // the large fixtures off the stack on targets with small default stacks.
+    constexpr std::size_t N = 257;
+    const auto pivot = [](std::size_t i) {
+        return i == 0 ? N - 1 : (i == N - 1 ? 0 : i);
+    };
+    static Matrix<T, N, N> input;
+    // Form PA = LU exactly. Each term before the diagonal contributes
+    // (1/2)(1/4), and the final pivot is 2.
+    for (std::size_t i = 0; i < N; ++i) {
+        for (std::size_t j = 0; j < N; ++j) {
+            input(pivot(i), j) = T(i < j ? i : j) / T(8)
+                + (i == j ? T(1) : (i > j ? T(0.5) : T(0.25)));
+        }
+    }
+    input(pivot(N - 1), N - 1) += T(1);
+    static LUDecomposition<T, N, true> large;
+    large.solve(input);
+    static const auto lower = large.get_L();
+    static const auto upper = large.get_U();
+    static const auto permutation = large.get_P();
+    for (std::size_t i = 0; i < N; ++i) {
+        const T diagonal = i == N - 1 ? T(2) : T(1);
+        for (std::size_t j = 0; j < N; ++j) {
+            tester.expect_near(lower(i, j), i == j ? T(1) : (i > j ? T(0.5) : T(0)),
+                T(0), "Large LU lower triangle");
+            tester.expect_near(upper(i, j), i == j ? diagonal : (i < j ? T(0.25) : T(0)),
+                T(0), "Large LU upper triangle");
+            tester.expect_near(permutation(i, j), T(pivot(i) == j), T(0), "Large LU permutation");
+        }
+    }
+    tester.expect_near(large.get_determinant(), T(-2), T(0), "Large LU odd permutation");
+#endif
+
+    tester.throw_error_if_test_failed();
+}
+
+namespace CompiledSparseLUTests {
+using namespace Base::Matrix;
+
+#if !defined(BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_) && !defined(BASE_MATRIX_USE_FOR_LOOP_OPERATION_)
+namespace Detail = TemplatesOperation::SparseDetail;
+
+/** @brief Forms a tridiagonal CSR with two entries at each end and three in every interior row. */
+template <class Slots, class Rows> struct Tridiagonal;
+template <std::size_t... S, std::size_t... R>
+struct Tridiagonal<Detail::IndexPack<S...>, Detail::IndexPack<R...>> {
+    static constexpr std::size_t N = sizeof...(R) - 1;
+    using Indices = CSRIndices<((S + 1) / 3 + (S + 1) % 3 - 1)...>;
+    using Pointers = CSRPointers<(R == 0 ? 0 : (R == N ? 3 * N - 2 : 3 * R - 1))...>;
+    using Input = CompiledSparseMatrix<float, N, N, Indices, Pointers>;
+};
+
+using Band32 = Tridiagonal<Detail::MakeIndexPack<3 * 32 - 2>::type,
+    Detail::MakeIndexPack<32 + 1>::type>::Input;
+static_assert(CompiledSparseLU<Band32>::mode == SparseLUMode::Pruned,
+    "A narrow 32-row band still benefits from fixed sparse updates.");
+#endif
+
+/**
+ * @brief Checks both pivot rules against dense LU on the same coefficients.
+ *
+ * Reuse the solver so each pass must clear its old permutation, fill-in and
+ * failure state. The residual checks are independent of the dense solver.
+ */
+template <typename T, class I, class P, bool Cache, SparseLUMode Mode>
+void compare(MCAPTester<T>& tester,
+    CompiledSparseLU<CompiledSparseMatrix<T, 3, 3, I, P>, Cache, Mode>& sparse,
+    const CompiledSparseMatrix<T, 3, 3, I, P>& a) {
+    using Lower = decltype(create_LowerTriangularSparseMatrix<T, 3, 3>());
+    using Upper = decltype(create_UpperTriangularSparseMatrix<T, 3, 3>());
+    static_assert(std::is_same<decltype(sparse.get_L()), const Lower&>::value,
+        "get_L must borrow the lower CSR factor.");
+    static_assert(std::is_same<decltype(sparse.get_U()), const Upper&>::value,
+        "get_U must borrow the upper CSR factor.");
+
+    const T tolerance = std::is_same<T, double>::value ? T(1e-11) : T(1e-4);
+    const auto original = a.values;
+    const auto matrix = output_dense_matrix(a);
+    const Vector<T, 3> b{1, 2, 3};
+    const Vector<T, 3> initial{2, -1, 1};
+    LUDecomposition<T, 3, Cache> dense;
+    for (bool scaled : {false, true}) {
+        dense.division_min = sparse.division_min;
+        if (scaled) {
+            dense.solve_scaled(matrix);
+            sparse.solve_scaled(a);
+        } else {
+            dense.solve(matrix);
+            sparse.solve(a);
+        }
+        tester.expect_near(a.values, original, T(0), "Sparse LU preserves its input.");
+        tester.expect_near(sparse.is_valid(), dense.is_valid(), T(0), "Sparse LU validity.");
+        tester.expect_near(sparse.is_singular(), dense.is_singular(), T(0), "Sparse LU singularity.");
+        tester.expect_near(sparse.threshold_was_adjusted(), dense.threshold_was_adjusted(), T(0),
+            "Sparse LU threshold adjustment.");
+        tester.expect_near(sparse.division_min, dense.division_min, T(0), "Sparse LU threshold.");
+        tester.expect_near(sparse.get_determinant(), dense.get_determinant(), tolerance,
+            "Sparse LU signed determinant.");
+        const auto x = sparse.solve_rhs(b);
+        tester.expect_near(x.data, dense.solve_rhs(b).data, tolerance, "Sparse LU solve_rhs.");
+        const auto refined = sparse.template refine<2, double>(a, b, initial);
+        tester.expect_near(refined.data, sparse.template refine<double>(a, b, initial, 2).data,
+            T(0), "Sparse LU compile-time and runtime corrections agree.");
+        tester.expect_near(refined.data, dense.template refine<double>(matrix, b, initial, 2).data,
+            tolerance, "Sparse LU refinement with double residuals.");
+        if (!dense.is_valid()) {
+            tester.expect_near(x.data, Vector<T, 3>().data, T(0), "Failed sparse solve returns zero.");
+            tester.expect_near(refined.data, initial.data, T(0), "Failed sparse LU preserves estimate.");
+            continue;
+        }
+        const auto lower = output_dense_matrix(sparse.get_L());
+        const auto upper = output_dense_matrix(sparse.get_U());
+        tester.expect_near(lower.data, dense.get_L().data, tolerance, "Sparse lower triangle.");
+        tester.expect_near(upper.data, dense.get_U().data, tolerance, "Sparse upper triangle.");
+        tester.expect_near(sparse.get_P().data, dense.get_P().data, T(0), "Sparse LU permutation.");
+        tester.expect_near((lower * upper).data, (sparse.get_P() * matrix).data, tolerance,
+            "Sparse LU satisfies PA = LU.");
+        tester.expect_near((matrix * x).data, b.data, tolerance, "Sparse LU satisfies Ax = b.");
+        tester.expect_near((matrix * sparse.solve_rhs(initial)).data, initial.data, tolerance,
+            "Sparse LU handles a different right-hand side.");
+        tester.expect_near(sparse.template refine<0>(a, b, initial).data, initial.data, T(0),
+            "Zero sparse corrections preserve the initial estimate.");
+    }
+}
+
+/** @brief Varies pivot order and fill-in without changing the input CSR type. */
+template <typename T, bool Cache, SparseLUMode Mode>
+void check_pivots(MCAPTester<T>& tester) {
+    using Input = CompiledSparseMatrix<T, 3, 3, CSRIndices<0, 0, 2, 1, 2>,
+        CSRPointers<0, 1, 3, 5>>;
+    CompiledSparseLU<Input, Cache, Mode> solver;
+    tester.expect_near(solver.is_valid(), false, T(0), "A new sparse solver has no factors.");
+    solver.division_min = T(-1);
+    compare(tester, solver, Input{1, 3, 8, 2, 4}); // Two swaps move an established multiplier.
+    compare(tester, solver, Input{6, 3, 8, 2, 4}); // Only the second pivot swaps.
+    compare(tester, solver, Input{3, -3, 8, 2, 4}); // Equal magnitudes retain the first row.
+    compare(tester, solver, Input{1, 3, 8, 0, 4}); // A stored zero is the sole candidate.
+    compare(tester, solver, Input{1, 3, 8, 2, 4});
+}
+} // namespace CompiledSparseLUTests
+
+/** @brief Exercises triangular CSR factorization, pivoting and reuse. */
+template <typename T>
+void CheckBaseMatrix<T>::check_compiled_sparse_lu(void) {
+    using namespace Base::Matrix;
+    using namespace CompiledSparseLUTests;
+    MCAPTester<T> tester;
+    check_pivots<T, false, SparseLUMode::Automatic>(tester);
+    check_pivots<T, true, SparseLUMode::Automatic>(tester);
+    check_pivots<T, false, SparseLUMode::Loop>(tester);
+    check_pivots<T, true, SparseLUMode::Fixed>(tester);
+    check_pivots<T, false, SparseLUMode::Pruned>(tester);
+    check_pivots<T, true, SparseLUMode::Shared>(tester);
+
+    // Elimination creates the missing (1,1) pivot candidate. Varying (2,1)
+    // changes the second pivot and can cancel the last diagonal exactly.
+    using Fill = CompiledSparseMatrix<T, 3, 3, CSRIndices<0, 1, 0, 2, 1, 2>,
+        CSRPointers<0, 2, 4, 6>>;
+    CompiledSparseLU<Fill> fill;
+    for (T y : {T(2), T(4), T(-3)}) {
+        compare(tester, fill, Fill{2, 6, 1, 1, y, 1});
+    }
+    // The final slot at a repeated coordinate wins even for row scales and
+    // residuals. The discarded value would otherwise change the scaled pivot.
+    using Repeated = CompiledSparseMatrix<T, 3, 3, CSRIndices<2, 0, 2, 0, 1, 2, 0>,
+        CSRPointers<0, 3, 5, 7>>;
+    CompiledSparseLU<Repeated, true> repeated;
+    const Repeated a{80, 4, 1, 1, 2, 3, 2};
+    compare(tester, repeated, Repeated{80, 1, 1, 1, 2, 3, 6}); // Row 2 wins the first pivot.
+    compare(tester, repeated, a);
+    const Vector<T, 3> b{5, 3, 5};
+    const auto ones = Vector<T, 3>::Ones();
+    tester.expect_near(repeated.solve(a, b).data, ones.data, T(1e-5),
+        "Sparse LU solves the input and right-hand side together.");
+    tester.expect_near(repeated.template solve_refined<double>(a, b, 2).data, ones.data,
+        T(1e-5), "Sparse LU uses the final value at repeated columns.");
+
+    using MissingRow = CompiledSparseMatrix<T, 3, 3, CSRIndices<1, 0, 2>,
+        CSRPointers<0, 1, 1, 3>>;
+    CompiledSparseLU<MissingRow> missing;
+    compare(tester, missing, MissingRow{1, 2, 3});
+    using Empty = CompiledSparseMatrix<T, 3, 3, CSRIndices<0>, CSRPointers<0, 0, 0, 0>>;
+    CompiledSparseLU<Empty> empty;
+    empty.solve(Empty{});
+    tester.expect_near(empty.is_singular(), true, T(0), "Empty CSR has no pivot candidates.");
+    using ZeroOrder = CompiledSparseMatrix<T, 0, 0, CSRIndices<0>, CSRPointers<0>>;
+    CompiledSparseLU<ZeroOrder> zero_order;
+    zero_order.solve(ZeroOrder{});
+    tester.expect_near(zero_order.is_valid(), true, T(0), "A zero-order matrix has no failed pivot.");
+    tester.expect_near(zero_order.get_determinant(), T(1), T(0), "The empty diagonal product is one.");
+#ifdef BASE_MATRIX_USE_STD_VECTOR_
+    auto truncated = a;
+    truncated.values.pop_back();
+    tester.expect_near(repeated.template refine<2>(truncated, b, b).data, b.data,
+        T(0), "Sparse refinement preserves the estimate for truncated CSR storage.");
+    repeated.solve(truncated);
+    tester.expect_near(repeated.is_valid(), false, T(0), "Reject truncated CSR storage.");
+#endif
+
+    using Single = CompiledSparseMatrix<T, 1, 1, CSRIndices<0>, CSRPointers<0, 1>>;
+    CompiledSparseLU<Single, true> single;
+    const Single negative{-2};
+    single.solve(negative);
+    check_lu_refinement_passes(tester, single, negative);
+    single.division_min = T(1);
+    for (T value : {std::nextafter(T(1), T(0)), T(1), std::nextafter(T(1), T(2))}) {
+        single.solve_scaled(Single{-value});
+        tester.expect_near(single.is_valid(), value >= T(1), T(0),
+            "Only pivots strictly below the threshold are rejected.");
+    }
+    const T tiny = T(1e-35);
+    single.division_min = tiny;
+    single.solve(Single{tiny});
+    single.division_min = T(1);
+    tester.expect_near(single.solve_rhs(Vector<T, 1>{tiny})[0], T(1), T(0),
+        "A tiny accepted pivot uses direct division even after a threshold change.");
+
+    // A unique structural candidate can tie the zero diagonal after scaling.
+    using Shift = CompiledSparseMatrix<T, 2, 2, CSRIndices<1, 0, 1>, CSRPointers<0, 1, 3>>;
+    const Shift shifted{T(1), std::numeric_limits<T>::min(), std::numeric_limits<T>::max()};
+    CompiledSparseLU<Shift> shift;
+    shift.division_min = std::numeric_limits<T>::min();
+    shift.solve(shifted);
+    tester.expect_near(shift.is_valid(), true, T(0), "Unscaled pivot takes the only candidate.");
+    shift.solve_scaled(shifted);
+    tester.expect_near(shift.is_singular(), true, T(0),
+        "Underflowed scaled scores retain the first row on a zero tie.");
+
+    // A borrowed factor can itself be the next input when its CSR types match.
+    // Resetting the work arrays before reading the input would erase these entries.
+    using Lower = decltype(create_LowerTriangularSparseMatrix<T, 3, 3>());
+    using Upper = decltype(create_UpperTriangularSparseMatrix<T, 3, 3>());
+    const Lower lower{T(1), T(0.25), T(1), T(-0.5), T(0.25), T(1)};
+    const Upper upper{2, 1, -1, 3, 1, 4};
+    CompiledSparseLU<Lower> lower_solver;
+    lower_solver.solve(lower);
+    lower_solver.solve(lower_solver.get_L());
+    tester.expect_near(lower_solver.is_valid(), true, T(0), "Reusing the lower CSR factor.");
+    tester.expect_near(lower_solver.get_L().values, lower.values, T(0),
+        "An aliased unit lower factor survives factorization.");
+    // Scaled pivoting leaves L(1,0) = 2. The following ordinary solve swaps
+    // rows, so refinement must retain a snapshot of the original lower factor.
+    lower_solver.solve_scaled(Lower{1, 2, 4, 0, 0, 1});
+    const auto alias_x = lower_solver.solve_refined(lower_solver.get_L(), Vector<T, 3>{1, 3, 1}, 1);
+    tester.expect_near(alias_x.data, ones.data, T(0), "Refinement uses the unmodified lower input.");
+    CompiledSparseLU<Upper> upper_solver;
+    upper_solver.solve(upper);
+    upper_solver.solve_scaled(upper_solver.get_U());
+    tester.expect_near(upper_solver.is_valid(), true, T(0), "Reusing the upper CSR factor.");
+    tester.expect_near(upper_solver.get_U().values, upper.values, T(0),
+        "An aliased upper factor survives scaled factorization.");
     tester.throw_error_if_test_failed();
 }
 

@@ -3249,8 +3249,100 @@ void CheckPythonNumpy<T>::check_python_numpy_lu(void) {
     tester.expect_near(B_LU_dense.matrix.data, B_LU_answer.matrix.data, NEAR_LIMIT_STRICT,
         "check LinalgSolverLU L multiply U Diag.");
 
+    // Sparse C requires two row swaps and produces fill-in during elimination.
+    auto C_LU_solver = make_LinalgSolverLU<decltype(C)>();
+    static_assert(std::is_same<typename decltype(C_LU_solver)::Decomposition_Type,
+        Base::Matrix::CompiledSparseLU<decltype(C.matrix)>>::value,
+        "A sparse solver must factor the original CSR storage.");
+    static_assert(std::is_same<typename decltype(A_LU_solver)::Decomposition_Type,
+        Base::Matrix::LUDecomposition<T, 3>>::value &&
+        std::is_same<typename decltype(B_LU_solver)::Decomposition_Type,
+        Base::Matrix::LUDecomposition<T, 3>>::value,
+        "Dense and diagonal solvers retain compact dense LU.");
 
+    C_LU_solver.solve(C);
+    tester.expect_near(C_LU_solver.is_valid(), true, T(0), "Sparse LU is valid.");
 
+    const auto C_L = C_LU_solver.get_L();
+    const auto C_U = C_LU_solver.get_U();
+    const auto C_LU = (C_L * C_U).create_dense();
+    const auto permuted_C = C_LU_solver.get_P() * C;
+    tester.expect_near(C_LU.matrix.data, permuted_C.matrix.data, NEAR_LIMIT_STRICT,
+        "Sparse LU satisfies P C = L U.");
+    tester.expect_near(C_LU_solver.get_det(), T(-16), NEAR_LIMIT_STRICT,
+        "Sparse LU determinant.");
+
+    C_LU_solver.set_division_min(T(4));
+    C_LU_solver.solve(C);
+    tester.expect_near(C_LU_solver.is_singular(), true, T(0),
+        "Sparse LU rejects a pivot below the configured threshold.");
+    tester.expect_near(C_LU_solver.get_det(), T(0), T(0),
+        "A failed sparse LU clears the previous determinant.");
+
+    // The same solver still accepts diagonal and unrestricted dense inputs.
+    C_LU_solver.solve(B);
+    tester.expect_near(C_LU_solver.get_det(), T(6), NEAR_LIMIT_STRICT,
+        "Diagonal input restores the default pivot threshold.");
+    C_LU_solver.solve(A);
+    const auto dense_LU = (C_LU_solver.get_L() * C_LU_solver.get_U()).create_dense();
+    tester.expect_near(dense_LU.matrix.data, A_LU_answer.matrix.data, NEAR_LIMIT_STRICT,
+        "A sparse solver uses all coefficients of a dense input.");
+
+    // Changing a stored value changes the pivot without changing the CSR type.
+    const decltype(C) C_second({ 6, 3, 8, 2, 4 });
+    C_LU_solver.solve(C_second);
+    const auto order = C_LU_solver.get_pivot_indices();
+    tester.expect_near(order[0] == 0 && order[1] == 2 && order[2] == 1, true, T(0),
+        "A second sparse input selects a different pivot.");
+    tester.expect_near(C_LU_solver.get_det(), T(-96), NEAR_LIMIT_STRICT,
+        "Sparse factorization clears previous fill-in.");
+    const auto saved_LU = (C_L * C_U).create_dense();
+    tester.expect_near(saved_LU.matrix.data, permuted_C.matrix.data, NEAR_LIMIT_STRICT,
+        "Public sparse factors retain their values across calls to solve.");
+
+    const Matrix<DefSparse, T, 3, 3, DenseAvailable<3, 3>> full_pattern(A);
+    A_LU_solver.solve(full_pattern);
+    tester.expect_near(A_LU_solver.get_det(), det_answer, NEAR_LIMIT_STRICT,
+        "A dense solver still accepts a compatible sparse input.");
+
+    // Each right-hand side uses the same factors and the original row order.
+    const Matrix<DefDense, T, 3, 2> X({ { 1, -2 }, { 2, 1 }, { 3, 4 } });
+    const auto AX = A * X;
+    const auto CX = C * X;
+    const auto refined = C_LU_solver.solve_refined(C, CX);
+    tester.expect_near(refined.matrix.data, X.matrix.data, NEAR_LIMIT_STRICT,
+        "Sparse LU refines both right-hand sides.");
+    tester.expect_near(C_LU_solver.get_det(), T(-16), NEAR_LIMIT_STRICT,
+        "Refinement retains the pivoted factors of the original matrix.");
+    const auto fixed = C_LU_solver.template solve_refined<3, double>(C, CX);
+    const auto runtime = C_LU_solver.template solve_refined<double>(C, CX, 3);
+    tester.expect_near(fixed.matrix.data, runtime.matrix.data, T(0),
+        "Fixed and runtime counts agree with wider residuals.");
+    tester.expect_near(A_LU_solver.solve_refined(A, AX).matrix.data, X.matrix.data,
+        NEAR_LIMIT_STRICT, "Dense LU refines multiple columns.");
+    tester.expect_near(B_LU_solver.solve_refined(B, B * X).matrix.data, X.matrix.data,
+        NEAR_LIMIT_STRICT, "Diagonal LU refines multiple columns.");
+    tester.expect_near(C_LU_solver.solve_refined(A, AX).matrix.data, X.matrix.data,
+        NEAR_LIMIT_STRICT, "Dense residuals use all entries on a sparse solver.");
+    tester.expect_near(A_LU_solver.solve_refined(full_pattern, AX).matrix.data,
+        X.matrix.data, NEAR_LIMIT_STRICT, "Dense solver accepts a compatible CSR input.");
+
+    const Matrix<DefDense, T, 3, 1> b({ { 1 }, { 27 }, { 16 } });
+    const auto rhs = b.matrix.get_row(0);
+    // This system has non-exact quotients and changes after each pass.
+    Base::Matrix::LUDecomposition<T, 3> reference;
+    const auto initial = reference.solve(A.matrix, rhs);
+    tester.expect_near(A_LU_solver.template solve_refined<0>(A, rhs).data, initial.data,
+        T(0), "Zero corrections return the initial solution.");
+    tester.expect_near(A_LU_solver.solve_refined(A, b).matrix.data[0],
+        reference.refine(A.matrix, rhs, initial, 2).data, T(0),
+        "The default correction count is two.");
+    C_LU_solver.set_division_min(T(4));
+    const auto failed = C_LU_solver.solve_refined(C, b);
+    tester.expect_near(C_LU_solver.is_singular(), true, T(0),
+        "Refined solve respects the pivot threshold.");
+    tester.expect_near(failed.matrix.data, decltype(b)().matrix.data, T(0),
+        "Failed factorization returns zero without refining.");
 
     tester.throw_error_if_test_failed();
 }
