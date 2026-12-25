@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 import numpy as np
-from scipy.linalg import lu
+from scipy.linalg import lu, lu_factor, lu_solve
 
 
 A = np.array([[1., 2., 3.], [5., 4., 6.], [9., 8., 7.]])
@@ -38,3 +38,11 @@ _, L_C, U_C = lu(C)
 print("LU decomposition of C:")
 print("L:\n", L_C)
 print("U:\n", U_C)
+
+D = np.array([[2.], [1.], [0.]])
+lu, piv = lu_factor(C)
+
+x = lu_solve((lu, piv), D)
+
+print("Solution x for Cx = D:")
+print(x)
