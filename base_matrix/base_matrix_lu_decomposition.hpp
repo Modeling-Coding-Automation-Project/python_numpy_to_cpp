@@ -401,6 +401,22 @@ public:
   }
 
   /**
+   * @brief Refines an estimate with a compile-time correction count.
+   *
+   * @tparam CORRECTIONS Number of passes. Zero leaves the estimate unchanged.
+   * @tparam ResidualT Scalar type used to accumulate each residual.
+   * @param A Original coefficient matrix matching the retained factors.
+   * @param b Original right-hand side.
+   * @param x Initial solution estimate.
+   * @return The refined estimate, or x if the factors are invalid.
+   */
+  template <std::size_t CORRECTIONS, typename ResidualT = T>
+  inline Vector<T, M> refine(const Matrix<T, M, M> &A, const Vector<T, M> &b,
+                             const Vector<T, M> &x) const {
+    return this->template refine<ResidualT>(A, b, x, CORRECTIONS);
+  }
+
+  /**
    * @brief Factors A, solves for b, and performs fixed-budget refinement.
    *
    * This uses partial pivoting for the initial factorization and retains the

@@ -539,6 +539,15 @@ void CheckBaseMatrix<T>::check_lu_decomposition(void) {
     tester.expect_near(xx.data, xx_answer.data, NEAR_LIMIT_STRICT,
         "check LU Decomposition solve.");
 
+    const Vector<T, 3> initial;
+    tester.expect_near(lu.template refine<0>(H, b, xx).data, xx.data, T(0),
+        "Zero corrections preserve the initial estimate.");
+    tester.expect_near(lu.template refine<1>(H, b, initial).data, xx.data, T(0),
+        "One correction from zero solves the pivoted system.");
+    tester.expect_near(lu.template refine<2, double>(H, b, initial).data,
+        lu.template refine<double>(H, b, initial, 2).data, T(0),
+        "Compile-time and runtime correction counts agree with double residuals.");
+
     T det = lu.get_determinant();
 
     T det_answer = -95.0F;
@@ -558,6 +567,9 @@ void CheckBaseMatrix<T>::check_lu_decomposition(void) {
     scalar.solve(single);
     tester.expect_near(scalar.get_determinant(), T(0), T(0),
         "A rejected nonzero pivot gives a zero determinant.");
+    const Vector<T, 1> estimate({ T(3) });
+    tester.expect_near(scalar.template refine<2>(single, estimate, estimate).data,
+        estimate.data, T(0), "Invalid factors leave the estimate unchanged.");
 
 #ifndef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
     // Cross the shared traversal threshold with a partial final pack. Keep
