@@ -22,6 +22,8 @@ NumPy のコードを C++ に移すときは「使い方とサンプル」を、
 | [固有ベクトル](./detail/05_eigenvectors.md) | 求めた固有値ごとに逆反復を行う。得られたベクトルが固有値に対応するかを残差で確かめる。 |
 | [コレスキー分解](./detail/06_cholesky.md) | 実対称正定値行列の上三角因子を求める。対角成分から前の行の寄与を引く手順と、元の行列の再構成を追う。 |
 
+現行の [LU 分解](./detail/02_lu.md) は疎行列を受け取り、内部で密行列に展開します。この展開を省く設計案は [CompiledSparseMatrix を受け取る LU 分解の実装方針](./detail/07_compiled_sparse_lu_plan.md) を参照してください。
+
 ## 実装と依存ライブラリ
 
 公開 API の入口は [python_numpy.hpp](../python_numpy/python_numpy.hpp) です。計算手順は [base_matrix](../base_matrix/) に、呼び出し方の例は [sample](../sample/) にあります。

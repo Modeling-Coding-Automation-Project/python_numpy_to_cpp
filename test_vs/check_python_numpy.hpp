@@ -3249,8 +3249,24 @@ void CheckPythonNumpy<T>::check_python_numpy_lu(void) {
     tester.expect_near(B_LU_dense.matrix.data, B_LU_answer.matrix.data, NEAR_LIMIT_STRICT,
         "check LinalgSolverLU L multiply U Diag.");
 
+    // Sparse C requires two row swaps and produces fill-in during elimination.
+    auto C_LU_solver = make_LinalgSolverLU<decltype(C)>();
+    C_LU_solver.solve(C);
+    tester.expect_near(C_LU_solver.is_valid(), true, T(0), "Sparse LU is valid.");
 
+    const auto C_LU = (C_LU_solver.get_L() * C_LU_solver.get_U()).create_dense();
+    const auto permuted_C = C_LU_solver.get_P() * C;
+    tester.expect_near(C_LU.matrix.data, permuted_C.matrix.data, NEAR_LIMIT_STRICT,
+        "Sparse LU satisfies P C = L U.");
+    tester.expect_near(C_LU_solver.get_det(), T(-16), NEAR_LIMIT_STRICT,
+        "Sparse LU determinant.");
 
+    C_LU_solver.set_division_min(T(4));
+    C_LU_solver.solve(C);
+    tester.expect_near(C_LU_solver.is_singular(), true, T(0),
+        "Sparse LU rejects a pivot below the configured threshold.");
+    tester.expect_near(C_LU_solver.get_det(), T(0), T(0),
+        "A failed sparse LU clears the previous determinant.");
 
     tester.throw_error_if_test_failed();
 }

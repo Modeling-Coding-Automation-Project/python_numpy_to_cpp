@@ -176,34 +176,20 @@ public:
   }
 
   /**
-   * @brief Performs LU decomposition on the given sparse matrix and prepares
-   * the solver for solving linear systems.
-   *
-   * This function initializes the LU decomposition of the input sparse matrix
-   * A, allowing subsequent calls to `solve` to efficiently solve linear systems
-   * involving A.
-   *
-   * @param A The input sparse matrix for LU decomposition.
+   * @brief Expands the sparse input and factors it with the dense LU solver.
+   * @param A The sparse coefficient matrix, left unchanged.
    */
   inline void solve(const Matrix<DefSparse, T_, A_Type::ROWS, A_Type::ROWS,
                                  SparseAvailable_Type> &A) {
 
-    auto A_dense = A.matrix.create_dense();
-    this->LU_decomposer_.solve(A_dense);
+    this->LU_decomposer_.solve(Base::Matrix::output_dense_matrix(A.matrix));
   }
 
   /* Get */
 
   /**
-   * @brief Returns the lower triangular matrix (L) and upper triangular matrix
-   * (U) from the LU decomposition.
-   *
-   * This function retrieves the L and U matrices from the LU decomposition
-   * performed on the input matrix A. The matrices are returned as sparse
-   * matrices if A is sparse, or as dense matrices otherwise.
-   *
-   * @return A pair containing the lower triangular matrix L and upper
-   * triangular matrix U.
+   * @brief Returns the unit lower triangular factor of P A = L U.
+   * @return L in sparse triangular storage for all input types.
    */
   inline auto get_L() -> Matrix<DefSparse, T_, A_Type::ROWS, A_Type::ROWS,
                                 LowerTriangular_SparseAvailable_Type> const {
@@ -217,13 +203,8 @@ public:
   }
 
   /**
-   * @brief Returns the upper triangular matrix (U) from the LU decomposition.
-   *
-   * This function retrieves the U matrix from the LU decomposition performed on
-   * the input matrix A. The matrix is returned as a sparse matrix if A is
-   * sparse, or as a dense matrix otherwise.
-   *
-   * @return The upper triangular matrix U.
+   * @brief Returns the upper triangular factor of P A = L U.
+   * @return U in sparse triangular storage for all input types.
    */
   inline auto get_U() -> Matrix<DefSparse, T_, A_Type::ROWS, A_Type::ROWS,
                                 UpperTriangular_SparseAvailable_Type> const {
@@ -237,13 +218,8 @@ public:
   }
 
   /**
-   * @brief Solves the linear system Ax = b using the LU decomposition.
-   *
-   * This function solves the linear system represented by the matrix A and
-   * vector b using the LU decomposition. It returns the solution vector x.
-   *
-   * @param b The right-hand side vector of the linear system.
-   * @return The solution vector x such that Ax = b.
+   * @brief Computes the determinant including the sign of the row permutation.
+   * @return The determinant of A, or zero if factorization failed.
    */
   inline T_ get_det() { return this->LU_decomposer_.get_determinant(); }
 
