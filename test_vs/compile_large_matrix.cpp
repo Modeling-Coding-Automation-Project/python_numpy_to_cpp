@@ -491,6 +491,19 @@ float triangular_factors(const FloatDense &a) {
 }
 
 /**
+ * @brief Instantiates the sparse LU solver and its public triangular factors.
+ *
+ * @param a Square CSR input with a 500-element diagonal pattern.
+ * @return Selected entries of the factors and the signed determinant.
+ */
+float sparse_triangular_factors(const Sparse &a) {
+  auto solver = make_LinalgSolverLU<Sparse>();
+  solver.solve(a);
+  return solver.get_L().template get<499, 0>() +
+         solver.get_U().template get<0, 499>() + solver.get_det();
+}
+
+/**
  * @brief Exercises QR factorization, access to R and back substitution.
  *
  * @param a Square matrix to factor.

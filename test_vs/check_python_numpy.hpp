@@ -3251,10 +3251,21 @@ void CheckPythonNumpy<T>::check_python_numpy_lu(void) {
 
     // Sparse C requires two row swaps and produces fill-in during elimination.
     auto C_LU_solver = make_LinalgSolverLU<decltype(C)>();
+    static_assert(std::is_same<typename decltype(C_LU_solver)::Decomposition_Type,
+        Base::Matrix::CompiledSparseLU<decltype(C.matrix)>>::value,
+        "A sparse solver must factor the original CSR storage.");
+    static_assert(std::is_same<typename decltype(A_LU_solver)::Decomposition_Type,
+        Base::Matrix::LUDecomposition<T, 3>>::value &&
+        std::is_same<typename decltype(B_LU_solver)::Decomposition_Type,
+        Base::Matrix::LUDecomposition<T, 3>>::value,
+        "Dense and diagonal solvers retain compact dense LU.");
+
     C_LU_solver.solve(C);
     tester.expect_near(C_LU_solver.is_valid(), true, T(0), "Sparse LU is valid.");
 
-    const auto C_LU = (C_LU_solver.get_L() * C_LU_solver.get_U()).create_dense();
+    const auto C_L = C_LU_solver.get_L();
+    const auto C_U = C_LU_solver.get_U();
+    const auto C_LU = (C_L * C_U).create_dense();
     const auto permuted_C = C_LU_solver.get_P() * C;
     tester.expect_near(C_LU.matrix.data, permuted_C.matrix.data, NEAR_LIMIT_STRICT,
         "Sparse LU satisfies P C = L U.");
@@ -3267,6 +3278,32 @@ void CheckPythonNumpy<T>::check_python_numpy_lu(void) {
         "Sparse LU rejects a pivot below the configured threshold.");
     tester.expect_near(C_LU_solver.get_det(), T(0), T(0),
         "A failed sparse LU clears the previous determinant.");
+
+    // The same solver still accepts diagonal and unrestricted dense inputs.
+    C_LU_solver.solve(B);
+    tester.expect_near(C_LU_solver.get_det(), T(6), NEAR_LIMIT_STRICT,
+        "Diagonal input restores the default pivot threshold.");
+    C_LU_solver.solve(A);
+    const auto dense_LU = (C_LU_solver.get_L() * C_LU_solver.get_U()).create_dense();
+    tester.expect_near(dense_LU.matrix.data, A_LU_answer.matrix.data, NEAR_LIMIT_STRICT,
+        "A sparse solver uses all coefficients of a dense input.");
+
+    // Changing a stored value changes the pivot without changing the CSR type.
+    const decltype(C) C_second({ 6, 3, 8, 2, 4 });
+    C_LU_solver.solve(C_second);
+    const auto order = C_LU_solver.get_pivot_indices();
+    tester.expect_near(order[0] == 0 && order[1] == 2 && order[2] == 1, true, T(0),
+        "A second sparse input selects a different pivot.");
+    tester.expect_near(C_LU_solver.get_det(), T(-96), NEAR_LIMIT_STRICT,
+        "Sparse factorization clears previous fill-in.");
+    const auto saved_LU = (C_L * C_U).create_dense();
+    tester.expect_near(saved_LU.matrix.data, permuted_C.matrix.data, NEAR_LIMIT_STRICT,
+        "Public sparse factors retain their values across calls to solve.");
+
+    const Matrix<DefSparse, T, 3, 3, DenseAvailable<3, 3>> full_pattern(A);
+    A_LU_solver.solve(full_pattern);
+    tester.expect_near(A_LU_solver.get_det(), det_answer, NEAR_LIMIT_STRICT,
+        "A dense solver still accepts a compatible sparse input.");
 
     tester.throw_error_if_test_failed();
 }
