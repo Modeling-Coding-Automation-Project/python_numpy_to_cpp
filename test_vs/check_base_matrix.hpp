@@ -545,6 +545,55 @@ void CheckBaseMatrix<T>::check_lu_decomposition(void) {
     tester.expect_near(det, det_answer, NEAR_LIMIT_STRICT,
         "check Matrix determinant.");
 
+    // A single column has no entries below the unit diagonal.
+    Matrix<T, 1, 1> single;
+    single(0, 0) = T(-2);
+    LUDecomposition<T, 1> scalar;
+    scalar.solve(single);
+    tester.expect_near(scalar.get_L()(0, 0), T(1), T(0), "1x1 L");
+    tester.expect_near(scalar.get_U()(0, 0), T(-2), T(0), "1x1 U");
+    tester.expect_near(scalar.get_P()(0, 0), T(1), T(0), "1x1 P");
+    tester.expect_near(scalar.get_determinant(), T(-2), T(0), "1x1 determinant");
+    scalar.division_min = T(3);
+    scalar.solve(single);
+    tester.expect_near(scalar.get_determinant(), T(0), T(0),
+        "A rejected nonzero pivot gives a zero determinant.");
+
+#ifndef BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_
+    // Cross the shared traversal threshold with a partial final pack. Keep
+    // the large fixtures off the stack on targets with small default stacks.
+    constexpr std::size_t N = 257;
+    const auto pivot = [](std::size_t i) {
+        return i == 0 ? N - 1 : (i == N - 1 ? 0 : i);
+    };
+    static Matrix<T, N, N> input;
+    // Form PA = LU exactly. Each term before the diagonal contributes
+    // (1/2)(1/4), and the final pivot is 2.
+    for (std::size_t i = 0; i < N; ++i) {
+        for (std::size_t j = 0; j < N; ++j) {
+            input(pivot(i), j) = T(i < j ? i : j) / T(8)
+                + (i == j ? T(1) : (i > j ? T(0.5) : T(0.25)));
+        }
+    }
+    input(pivot(N - 1), N - 1) += T(1);
+    static LUDecomposition<T, N, true> large;
+    large.solve(input);
+    static const auto lower = large.get_L();
+    static const auto upper = large.get_U();
+    static const auto permutation = large.get_P();
+    for (std::size_t i = 0; i < N; ++i) {
+        const T diagonal = i == N - 1 ? T(2) : T(1);
+        for (std::size_t j = 0; j < N; ++j) {
+            tester.expect_near(lower(i, j), i == j ? T(1) : (i > j ? T(0.5) : T(0)),
+                T(0), "Large LU lower triangle");
+            tester.expect_near(upper(i, j), i == j ? diagonal : (i < j ? T(0.25) : T(0)),
+                T(0), "Large LU upper triangle");
+            tester.expect_near(permutation(i, j), T(pivot(i) == j), T(0), "Large LU permutation");
+        }
+    }
+    tester.expect_near(large.get_determinant(), T(-2), T(0), "Large LU odd permutation");
+#endif
+
     tester.throw_error_if_test_failed();
 }
 

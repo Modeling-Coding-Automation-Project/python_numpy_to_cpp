@@ -477,17 +477,17 @@ static_assert(UpperPattern::lists[499][499] && !UpperPattern::lists[499][498],
               "The final upper triangular row stores only its diagonal");
 
 /**
- * @brief Instantiates LU factorization and reads entries from both triangular
- * factors.
+ * @brief Instantiates LU factorization and all dense factor extractions.
  *
  * @param a Input dense matrix.
- * @return Sum of the lower-left entry of L and the upper-right entry of U.
+ * @return Sum of selected entries of L, U and P and the determinant.
  */
 float triangular_factors(const FloatDense &a) {
   auto solver = make_LinalgSolverLU<FloatDense>();
   solver.solve(a);
   return solver.get_L().template get<499, 0>() +
-         solver.get_U().template get<0, 499>();
+         solver.get_U().template get<0, 499>() +
+         solver.get_P().template get<499, 499>() + solver.get_det();
 }
 
 /**

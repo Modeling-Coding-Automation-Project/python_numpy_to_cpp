@@ -16,6 +16,7 @@
 
 #include "base_math.hpp"
 #include "base_matrix_diagonal.hpp"
+#include "base_matrix_index_range.hpp"
 #include "base_matrix_matrix.hpp"
 #include "base_matrix_vector.hpp"
 
@@ -36,6 +37,103 @@ static_assert(static_cast<float>(RECIPROCAL_MIN_LU_DECOMPOSITION) > 0.0f &&
               "The LU reciprocal threshold must have a positive, "
               "representable float reciprocal.");
 
+namespace LUExtraction {
+
+/**
+ * @brief Expand fixed column ranges and diagonal positions at compile time.
+ *
+ * Constant offsets avoid per-element calls on Cortex-M when optimizing for
+ * size. Each column stores U through the diagonal and L strictly below it.
+ */
+template <std::size_t Count> struct Fixed {
+  static constexpr std::size_t I = Count - 1;
+
+  /** @brief Reuse each column prefix (U) or suffix (L) in the next length. */
+  template <bool Upper, std::size_t M, class Column>
+  static void copy_column(const Column &source, Column &destination) {
+    Fixed<I>::template copy_column<Upper, M>(source, destination);
+    constexpr std::size_t row = Upper ? I : M - Count;
+    destination[row] = source[row];
+  }
+
+  /** @brief Copy one contiguous part of each column, expanding L's diagonal. */
+  template <bool Upper, typename T, std::size_t M>
+  static void triangle(const Matrix<T, M, M> &lu, Matrix<T, M, M> &out) {
+    Fixed<I>::template triangle<Upper>(lu, out);
+    constexpr std::size_t j = Upper ? I : M - Count;
+    if (!Upper) {
+      out(j, j) = static_cast<T>(1);
+    }
+    Fixed<Upper ? Count : I>::template copy_column<Upper, M>(lu.data[j],
+                                                             out.data[j]);
+  }
+
+  /** @brief Set the single nonzero entry in each permutation row. */
+  template <typename T, std::size_t M>
+  static void permutation(const Vector<std::size_t, M> &p,
+                          Matrix<T, M, M> &out) {
+    Fixed<I>::permutation(p, out);
+    out(I, p[I]) = static_cast<T>(1);
+  }
+
+  /** @brief Multiply the remaining pivots into the signed first pivot. */
+  template <typename T, std::size_t M>
+  static void multiply_tail(const Matrix<T, M, M> &lu, T &product) {
+    if (I > 0) {
+      Fixed<I>::multiply_tail(lu, product);
+      product *= lu(I, I);
+    }
+  }
+};
+
+/** @brief Terminate the fixed traversal without accessing an empty matrix. */
+template <> struct Fixed<0> {
+  template <bool Upper, std::size_t M, class Column>
+  static void copy_column(const Column &, Column &) {}
+  template <bool Upper, typename T, std::size_t M>
+  static void triangle(const Matrix<T, M, M> &, Matrix<T, M, M> &) {}
+  template <typename T, std::size_t M>
+  static void permutation(const Vector<std::size_t, M> &, Matrix<T, M, M> &) {}
+  template <typename T, std::size_t M>
+  static void multiply_tail(const Matrix<T, M, M> &, T &) {}
+};
+
+/** @brief Reuse bounded index packs across columns of large matrices. */
+struct Shared {
+  /** @brief Visit only the contiguous triangle span in each column. */
+  template <bool Upper, typename T, std::size_t M>
+  static void triangle(const Matrix<T, M, M> &lu, Matrix<T, M, M> &out) {
+    IndexRange::apply<M>([&](std::size_t j) {
+      const std::size_t first = Upper ? 0 : j + 1;
+      const std::size_t size = Upper ? j + 1 : M - first;
+      if (!Upper) {
+        out(j, j) = static_cast<T>(1);
+      }
+      const auto &source = lu.data[j];
+      auto &destination = out.data[j];
+      IndexRange::apply_span<M>(
+          first, size, [&](std::size_t i) { destination[i] = source[i]; });
+    });
+  }
+
+  /** @brief Expand the row indices while retaining runtime pivot columns. */
+  template <typename T, std::size_t M>
+  static void permutation(const Vector<std::size_t, M> &p,
+                          Matrix<T, M, M> &out) {
+    IndexRange::apply<M>(
+        [&](std::size_t i) { out(i, p[i]) = static_cast<T>(1); });
+  }
+
+  /** @brief Keep the original left-to-right multiplication order. */
+  template <typename T, std::size_t M>
+  static void multiply_tail(const Matrix<T, M, M> &lu, T &product) {
+    IndexRange::Range<M - 1>::run(1,
+                                  [&](std::size_t i) { product *= lu(i, i); });
+  }
+};
+
+} // namespace LUExtraction
+
 /**
  * @brief Compact partial-pivoted LU, with the convention P A = L U.
  *
@@ -53,6 +151,12 @@ static_assert(static_cast<float>(RECIPROCAL_MIN_LU_DECOMPOSITION) > 0.0f &&
  */
 template <typename T, std::size_t M, bool CACHE_INVERSE = false>
 class LUDecomposition {
+  // Reusing each length across columns needs only M fixed specializations.
+  // Conventional-template mode keeps them even for large matrices.
+  using Extraction =
+      IndexRange::SelectTraversal<T, M, 1, 1, LUExtraction::Shared,
+                                  LUExtraction::Fixed<M>>;
+
 public:
   /**
    * @brief Initializes the default threshold with no valid factorization.
@@ -116,12 +220,8 @@ public:
    * @return L with an explicit unit diagonal and zero upper triangle.
    */
   inline Matrix<T, M, M> get_L() const {
-    Matrix<T, M, M> result = Matrix<T, M, M>::identity();
-    for (std::size_t j = 0; j < M; ++j) {
-      for (std::size_t i = j + 1; i < M; ++i) {
-        result(i, j) = this->LU_(i, j);
-      }
-    }
+    Matrix<T, M, M> result;
+    Extraction::template triangle<false>(this->LU_, result);
     return result;
   }
 
@@ -131,11 +231,7 @@ public:
    */
   inline Matrix<T, M, M> get_U() const {
     Matrix<T, M, M> result;
-    for (std::size_t j = 0; j < M; ++j) {
-      for (std::size_t i = 0; i <= j; ++i) {
-        result(i, j) = this->LU_(i, j);
-      }
-    }
+    Extraction::template triangle<true>(this->LU_, result);
     return result;
   }
 
@@ -154,9 +250,7 @@ public:
    */
   inline Matrix<T, M, M> get_P() const {
     Matrix<T, M, M> result;
-    for (std::size_t i = 0; i < M; ++i) {
-      result(i, this->pivot_index_[i]) = static_cast<T>(1);
-    }
+    Extraction::permutation(this->pivot_index_, result);
     return result;
   }
 
@@ -183,11 +277,16 @@ public:
    * @return The signed product of U's diagonal, or zero for invalid factors.
    */
   inline T get_determinant() const {
-    T result = this->odd_permutation_ ? static_cast<T>(-1) : static_cast<T>(1);
-    for (std::size_t i = 0; i < M; ++i) {
-      result *= this->LU_(i, i);
+    if (!this->factor_valid_) {
+      return static_cast<T>(0);
     }
-    return this->factor_valid_ ? result : static_cast<T>(0);
+    // Seed with the signed first pivot to avoid a software multiply by +/-1.
+    T result = M == 0 ? static_cast<T>(1) : this->LU_(0, 0);
+    if (this->odd_permutation_) {
+      result = -result;
+    }
+    Extraction::multiply_tail(this->LU_, result);
+    return result;
   }
 
   /* Solve */
