@@ -138,6 +138,101 @@ struct Shared {
 
 } // namespace LUExtraction
 
+namespace SparseLUDetail {
+
+template <bool Loop> struct Traversal;
+
+/** @brief Visits the original CSR slots in storage order. */
+template <class Range, typename T, std::size_t M, class I, class R, class F>
+void visit_row(const CompiledSparseMatrix<T, M, M, I, R> &A, std::size_t i,
+               const F &visit) {
+  const std::size_t first = R::list[i];
+  Range::template span<R::list[M]>(
+      first, R::list[i + 1] - first, [&](std::size_t slot) {
+        visit(IndexRange::SparseColumns<I, R>::at(i, slot, first),
+              A.values[slot]);
+      });
+}
+
+} // namespace SparseLUDetail
+
+namespace LURefinement {
+
+// The traversal policy controls row operations independently of the pass count.
+#ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
+using DefaultRange = SparseLUDetail::Traversal<true>;
+#else
+using DefaultRange = SparseLUDetail::Traversal<false>;
+#endif
+
+/** @brief Fixed counts expand to consecutive calls, including an empty pack. */
+template <std::size_t CORRECTIONS, class F>
+void repeat(std::integral_constant<std::size_t, CORRECTIONS>, const F &pass) {
+  IndexRange::apply<CORRECTIONS>([&](std::size_t) { pass(); });
+}
+
+/** @brief Keeps the loop for counts supplied at runtime. */
+template <class F> void repeat(std::size_t corrections, const F &pass) {
+  for (std::size_t i = 0; i < corrections; ++i) {
+    pass();
+  }
+}
+
+/** @brief Accumulates one row of b - A x in the requested precision. */
+template <typename ResidualT, class Range, typename T, std::size_t M>
+T residual(const Matrix<T, M, M> &A, std::size_t i, T rhs,
+           const Vector<T, M> &x) {
+  ResidualT value = static_cast<ResidualT>(rhs);
+  Range::template each<M>([&](std::size_t j) {
+    value -= static_cast<ResidualT>(A(i, j)) * static_cast<ResidualT>(x[j]);
+  });
+  return static_cast<T>(value);
+}
+
+/** @brief Uses the original diagonal directly without a dense conversion. */
+template <typename ResidualT, class Range, typename T, std::size_t M>
+T residual(const DiagMatrix<T, M> &A, std::size_t i, T rhs,
+           const Vector<T, M> &x) {
+  return static_cast<T>(static_cast<ResidualT>(rhs) -
+                        static_cast<ResidualT>(A[i]) *
+                            static_cast<ResidualT>(x[i]));
+}
+
+/** @brief Preserves column order and the last value of repeated CSR slots. */
+template <typename ResidualT, class Range, typename T, std::size_t M, class I,
+          class R>
+T residual(const CompiledSparseMatrix<T, M, M, I, R> &A, std::size_t i, T rhs,
+           const Vector<T, M> &x) {
+  std::array<T, M> row{};
+  SparseLUDetail::visit_row<Range>(
+      A, i, [&](std::size_t j, T value) { row[j] = value; });
+  ResidualT value = static_cast<ResidualT>(rhs);
+  Range::template each<M>([&](std::size_t j) {
+    value -= static_cast<ResidualT>(row[j]) * static_cast<ResidualT>(x[j]);
+  });
+  return static_cast<T>(value);
+}
+
+/** @brief Each pass solves the new residual with the same LU factors. */
+template <typename ResidualT, class Range = DefaultRange, class Solver,
+          class Input, typename T, std::size_t M, class Count>
+void apply(const Solver &lu, const Input &A, const Vector<T, M> &b,
+           Vector<T, M> &x, Count corrections) {
+  if (!lu.is_valid()) {
+    return;
+  }
+  repeat(corrections, [&]() {
+    Vector<T, M> r;
+    Range::template each<M>([&](std::size_t i) {
+      r[i] = residual<ResidualT, Range>(A, i, b[i], x);
+    });
+    const auto correction = lu.solve_rhs(r);
+    Range::template each<M>([&](std::size_t i) { x[i] += correction[i]; });
+  });
+}
+
+} // namespace LURefinement
+
 /**
  * @brief Compact partial-pivoted LU, with the convention P A = L U.
  *
@@ -384,28 +479,12 @@ public:
   template <typename ResidualT = T>
   inline Vector<T, M> refine(const Matrix<T, M, M> &A, const Vector<T, M> &b,
                              Vector<T, M> x, std::size_t corrections) const {
-    for (std::size_t pass = 0; pass < corrections; ++pass) {
-      if (this->factor_valid_) {
-        Vector<T, M> residual;
-        for (std::size_t i = 0; i < M; ++i) {
-          ResidualT value = static_cast<ResidualT>(b[i]);
-          for (std::size_t j = 0; j < M; ++j) {
-            value -=
-                static_cast<ResidualT>(A(i, j)) * static_cast<ResidualT>(x[j]);
-          }
-          residual[i] = static_cast<T>(value);
-        }
-        Vector<T, M> correction = this->solve_rhs(residual);
-        for (std::size_t i = 0; i < M; ++i) {
-          x[i] += correction[i];
-        }
-      }
-    }
+    LURefinement::apply<ResidualT>(*this, A, b, x, corrections);
     return x;
   }
 
   /**
-   * @brief Refines an estimate with a compile-time correction count.
+   * @brief Expands consecutive corrections in order using fixed index packs.
    *
    * @tparam CORRECTIONS Number of passes. Zero leaves the estimate unchanged.
    * @tparam ResidualT Scalar type used to accumulate each residual.
@@ -417,7 +496,11 @@ public:
   template <std::size_t CORRECTIONS, typename ResidualT = T>
   inline Vector<T, M> refine(const Matrix<T, M, M> &A, const Vector<T, M> &b,
                              const Vector<T, M> &x) const {
-    return this->template refine<ResidualT>(A, b, x, CORRECTIONS);
+    Vector<T, M> result = x;
+    LURefinement::apply<ResidualT>(
+        *this, A, b, result,
+        std::integral_constant<std::size_t, CORRECTIONS>{});
+    return result;
   }
 
   /**
@@ -935,33 +1018,24 @@ public:
   template <typename ResidualT = T>
   Vector<T, M> refine(const Input &A, const Vector<T, M> &b, Vector<T, M> x,
                       std::size_t corrections) const {
-    if (!this->factor_valid_ || A.values.size() < R::list[M]) {
-      return x;
-    }
-    for (std::size_t pass = 0; pass < corrections; ++pass) {
-      Vector<T, M> residual;
-      Range::template each<M>([&](std::size_t i) {
-        std::array<T, M> row{};
-        this->_visit_row(A, i, [&](std::size_t j, T value) { row[j] = value; });
-        ResidualT value = static_cast<ResidualT>(b[i]);
-        Range::template each<M>([&](std::size_t j) {
-          value -=
-              static_cast<ResidualT>(row[j]) * static_cast<ResidualT>(x[j]);
-        });
-        residual[i] = static_cast<T>(value);
-      });
-      const auto correction = this->solve_rhs(residual);
-      Range::template each<M>([&](std::size_t i) { x[i] += correction[i]; });
+    if (A.values.size() >= R::list[M]) {
+      LURefinement::apply<ResidualT, Range>(*this, A, b, x, corrections);
     }
     return x;
   }
 
-  /** @brief Refines with a compile-time pass count and optional wider residual.
+  /** @brief Expands consecutive corrections in order using fixed index packs.
    */
   template <std::size_t CORRECTIONS, typename ResidualT = T>
   Vector<T, M> refine(const Input &A, const Vector<T, M> &b,
                       const Vector<T, M> &x) const {
-    return this->template refine<ResidualT>(A, b, x, CORRECTIONS);
+    Vector<T, M> result = x;
+    if (A.values.size() >= R::list[M]) {
+      LURefinement::apply<ResidualT, Range>(
+          *this, A, b, result,
+          std::integral_constant<std::size_t, CORRECTIONS>{});
+    }
+    return result;
   }
 
   /** @brief Factors, solves and performs the requested number of corrections.
@@ -1031,17 +1105,6 @@ private:
                : T(0);
   }
 
-  /** @brief Visits the original CSR slots in storage order. */
-  template <class F>
-  static void _visit_row(const Input &A, std::size_t i, const F &visit) {
-    const std::size_t first = R::list[i];
-    Range::template span<R::list[M]>(
-        first, R::list[i + 1] - first, [&](std::size_t slot) {
-          visit(IndexRange::SparseColumns<I, R>::at(i, slot, first),
-                A.values[slot]);
-        });
-  }
-
   /** @brief Detects a previous factor passed back as a triangular input. */
   bool _aliases_factor(const Input &A) const {
     return (std::is_same<Input, LType>::value &&
@@ -1079,8 +1142,8 @@ private:
   template <bool Scaled>
   void _load(const Input &A, Scales<Scaled> &scales, std::false_type) {
     Range::template each<M>([&](std::size_t i) {
-      this->_visit_row(A, i,
-                       [&](std::size_t j, T v) { this->_entry(i, j) = v; });
+      SparseLUDetail::visit_row<Range>(
+          A, i, [&](std::size_t j, T v) { this->_entry(i, j) = v; });
       this->_scale<Scaled>(i, scales);
     });
   }

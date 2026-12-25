@@ -506,6 +506,18 @@ inline void check_dense_diag_custom_scalar() {
     tester.throw_error_if_test_failed();
 }
 
+/** @brief Distinguishes consecutive corrections for the scalar system -2x = 1. */
+template <typename T, class Solver, class Input>
+void check_lu_refinement_passes(MCAPTester<T>& tester, const Solver& lu, const Input& a) {
+    const Base::Matrix::Vector<T, 1> rhs{1}, initial{T(1e20)};
+    // The first residual loses the unit term to rounding. Only the second
+    // pass, starting from zero, can recover the exact solution.
+    tester.expect_near(lu.template refine<1>(a, rhs, initial)[0], T(0), T(0),
+        "First correction cancels the large initial estimate.");
+    tester.expect_near(lu.template refine<2>(a, rhs, initial)[0], T(-0.5), T(0),
+        "Second correction uses the estimate from the first pass.");
+}
+
 template <typename T>
 void CheckBaseMatrix<T>::check_lu_decomposition(void) {
     using namespace Base::Matrix;
@@ -568,6 +580,7 @@ void CheckBaseMatrix<T>::check_lu_decomposition(void) {
     tester.expect_near(scalar.get_U()(0, 0), T(-2), T(0), "1x1 U");
     tester.expect_near(scalar.get_P()(0, 0), T(1), T(0), "1x1 P");
     tester.expect_near(scalar.get_determinant(), T(-2), T(0), "1x1 determinant");
+    check_lu_refinement_passes(tester, scalar, single);
     scalar.division_min = T(3);
     scalar.solve(single);
     tester.expect_near(scalar.get_determinant(), T(0), T(0),
@@ -679,6 +692,8 @@ void compare(MCAPTester<T>& tester,
         const auto x = sparse.solve_rhs(b);
         tester.expect_near(x.data, dense.solve_rhs(b).data, tolerance, "Sparse LU solve_rhs.");
         const auto refined = sparse.template refine<2, double>(a, b, initial);
+        tester.expect_near(refined.data, sparse.template refine<double>(a, b, initial, 2).data,
+            T(0), "Sparse LU compile-time and runtime corrections agree.");
         tester.expect_near(refined.data, dense.template refine<double>(matrix, b, initial, 2).data,
             tolerance, "Sparse LU refinement with double residuals.");
         if (!dense.is_valid()) {
@@ -769,12 +784,17 @@ void CheckBaseMatrix<T>::check_compiled_sparse_lu(void) {
 #ifdef BASE_MATRIX_USE_STD_VECTOR_
     auto truncated = a;
     truncated.values.pop_back();
+    tester.expect_near(repeated.template refine<2>(truncated, b, b).data, b.data,
+        T(0), "Sparse refinement preserves the estimate for truncated CSR storage.");
     repeated.solve(truncated);
     tester.expect_near(repeated.is_valid(), false, T(0), "Reject truncated CSR storage.");
 #endif
 
     using Single = CompiledSparseMatrix<T, 1, 1, CSRIndices<0>, CSRPointers<0, 1>>;
     CompiledSparseLU<Single, true> single;
+    const Single negative{-2};
+    single.solve(negative);
+    check_lu_refinement_passes(tester, single, negative);
     single.division_min = T(1);
     for (T value : {std::nextafter(T(1), T(0)), T(1), std::nextafter(T(1), T(2))}) {
         single.solve_scaled(Single{-value});

@@ -7,8 +7,8 @@
  * Python's numpy.linalg functionality in C++. The main class, `LinalgSolverLU`,
  * is a template class designed to work with various matrix types, supporting
  * both single and double precision floating point values. The solver provides
- * methods for factorization, extracting L and U matrices, and computing the
- * determinant.
+ * methods for factorization, solving with iterative refinement, extracting
+ * L and U matrices, and computing the determinant.
  *
  * @note
  * tparam M is the number of rows in the matrix.
@@ -120,6 +120,7 @@ public:
 protected:
   /* Type */
   using T_ = typename A_Type::Value_Type;
+  using Vector_ = Base::Matrix::Vector<T_, A_Type::ROWS>;
 
   using Lower_Type_ = Matrix<DefSparse, T_, A_Type::ROWS, A_Type::ROWS,
                              LowerTriangular_SparseAvailable_Type>;
@@ -166,6 +167,34 @@ public:
                                  SparseAvailable_Type> &A) {
 
     Factorization::solve_sparse(this->LU_decomposer_, A.matrix);
+  }
+
+  /**
+   * @brief Factors A once and refines each solution of A X = B.
+   *
+   * @tparam CORRECTIONS Number of correction passes per column, two by
+   * default. Zero returns the initial triangular solve.
+   * @tparam ResidualT Accumulator for residuals, optionally wider than T_.
+   * @param coefficients Original coefficient matrix.
+   * @param rhs Dense right-hand sides, one per column, or a base vector.
+   * @return Solutions in the shape of B, or zeros on factorization failure.
+   */
+  template <std::size_t CORRECTIONS = 2, typename ResidualT = T_, class A,
+            class B>
+  B solve_refined(const A &coefficients, const B &rhs) {
+    this->solve(coefficients);
+    return this->_solve_refined<ResidualT>(
+        coefficients.matrix, rhs,
+        std::integral_constant<std::size_t, CORRECTIONS>{});
+  }
+
+  /** @brief Solves with a correction count supplied at runtime. */
+  template <typename ResidualT = T_, class A, class B>
+  B solve_refined(const A &coefficients, const B &rhs,
+                  std::size_t corrections) {
+    this->solve(coefficients);
+    return this->_solve_refined<ResidualT>(coefficients.matrix, rhs,
+                                           corrections);
   }
 
   /* Get */
@@ -239,6 +268,31 @@ public:
 protected:
   /* Variable */
   Decomposition_Type LU_decomposer_;
+
+private:
+  /** @brief Reuses the same factors and original matrix for every column. */
+  template <typename ResidualT, class Input, std::size_t K, class Count>
+  Matrix<DefDense, T_, ROWS, K>
+  _solve_refined(const Input &A, const Matrix<DefDense, T_, ROWS, K> &B,
+                 Count corrections) const {
+    Matrix<DefDense, T_, ROWS, K> result;
+    Base::Matrix::IndexRange::apply<K>([&](std::size_t j) {
+      const auto x =
+          this->_solve_refined<ResidualT>(A, B.matrix.get_row(j), corrections);
+      result.matrix.set_row(j, x);
+    });
+    return result;
+  }
+
+  /** @brief Computes one initial solution and corrects it in place. */
+  template <typename ResidualT, class Input, class Count>
+  Vector_ _solve_refined(const Input &A, const Vector_ &b,
+                         Count corrections) const {
+    auto x = this->LU_decomposer_.solve_rhs(b);
+    Base::Matrix::LURefinement::apply<ResidualT>(this->LU_decomposer_, A, b, x,
+                                                 corrections);
+    return x;
+  }
 };
 
 /* make LinalgSolverLU */
