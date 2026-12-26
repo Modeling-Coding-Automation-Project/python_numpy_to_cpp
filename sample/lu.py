@@ -39,7 +39,7 @@ print("LU decomposition of C:")
 print("L:\n", L_C)
 print("U:\n", U_C)
 
-D = np.array([[2.], [1.], [0.]])
+D = np.array([[2., 10.], [1., -5.], [0., 7.]])
 lu, piv = lu_factor(C)
 
 x = lu_solve((lu, piv), D)

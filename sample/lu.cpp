@@ -38,8 +38,7 @@ void print_lu_decomposition(const char *name, SolverType &solver,
 }
 
 int main() {
-  auto A = make_DenseMatrix<3, 3>(1.0, 2.0, 3.0, 5.0, 4.0, 6.0, 9.0, 8.0,
-                                 7.0);
+  auto A = make_DenseMatrix<3, 3>(1.0, 2.0, 3.0, 5.0, 4.0, 6.0, 9.0, 8.0, 7.0);
   auto B = make_DiagMatrix<3>(1.0, 2.0, 3.0);
   auto C =
       make_SparseMatrix<SparseAvailable<ColumnAvailable<true, false, false>,
@@ -56,7 +55,7 @@ int main() {
   auto solver_C = make_LinalgSolverLU<decltype(C)>();
   print_lu_decomposition("C", solver_C, C);
 
-  auto D = make_DenseMatrix<3, 1>(2.0, 1.0, 0.0);
+  auto D = make_DenseMatrix<3, 2>(2.0, 10.0, 1.0, -5.0, 0.0, 7.0);
   auto x = solver_C.solve_refined<0>(C, D);
   if (!solver_C.is_valid()) {
     std::cerr << "LU decomposition of C failed." << std::endl;
