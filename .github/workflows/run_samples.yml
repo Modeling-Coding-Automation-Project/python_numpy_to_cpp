@@ -38,7 +38,7 @@ jobs:
 
         /opt/venv_py_sim_manager/bin/pip install --upgrade setuptools
 
-        /opt/venv_py_sim_manager/bin/pip install numpy
+        /opt/venv_py_sim_manager/bin/pip install numpy scipy
 
         '
     - name: Run samples
