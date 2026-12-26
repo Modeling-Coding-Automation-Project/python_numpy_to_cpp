@@ -4413,6 +4413,10 @@ template <class T>
 inline auto nonzero_value(T x) -> decltype(magnitude_bits(x) != 0) {
   return magnitude_bits(x) != 0;
 }
+
+/** @brief Tests extended precision without assuming a specific bit layout. */
+inline bool nonzero_value(long double x) { return x != 0; }
+
 /**
  * @brief Returns true if at least one component of a complex condition is
  * nonzero.
@@ -4883,6 +4887,364 @@ template <class C, class T, std::size_t M, std::size_t N, class S>
 inline Matrix<C, unsigned char, M, N, S> isnan(const Matrix<C, T, M, N, S> &a) {
   return NumpyMathDetail::classification_mask<NumpyMathDetail::Predicate::nan>(
       a);
+}
+
+/* any and all */
+
+namespace NumpyMathDetail {
+
+/**
+ * @brief Reduces a fixed range with short-circuit evaluation.
+ *
+ * Splitting by length lets both halves reuse the same instantiations at
+ * different offsets. The second half is only read if the first half still
+ * has the identity value.
+ *
+ * @tparam All True for logical AND, false for logical OR.
+ * @tparam Count Number of elements in the range.
+ * @tparam Leaf Whether the remaining range fits in one index pack.
+ */
+template <bool All, std::size_t Count,
+          bool Leaf = (Count <= Base::Matrix::IndexRange::MAX_LEAF_SIZE)>
+struct LogicalRange {
+  /**
+   * @brief Tests consecutive indices starting at first.
+   * @param test Callable returning the truth value of an indexed element.
+   * @param first Offset of the first element in the range.
+   * @return The combined truth value of the range.
+   */
+  template <class F> static bool run(const F &test, std::size_t first = 0) {
+    constexpr std::size_t half = Count / 2;
+    const bool left = LogicalRange<All, half>::run(test, first);
+    return left == All
+               ? LogicalRange<All, Count - half>::run(test, first + half)
+               : left;
+  }
+};
+
+/** @brief Expands a short run of tests, starting with the empty identity. */
+template <bool All, std::size_t Count> struct LogicalRange<All, Count, true> {
+  /**
+   * @brief Applies the predicate only until the answer is known.
+   * @param test Predicate on an absolute element index.
+   * @param first Index of the first element in the pack.
+   * @return False for an empty OR, true for an empty AND.
+   */
+  template <class F, std::size_t... I>
+  static bool
+  evaluate(const F &test, std::size_t first,
+           Base::Matrix::TemplatesOperation::SparseDetail::IndexPack<I...>) {
+    bool result = All;
+    const int ordered[] = {0, (result = All ? result && test(first + I)
+                                            : result || test(first + I),
+                               0)...};
+    static_cast<void>(ordered);
+    static_cast<void>(first);
+    static_cast<void>(test);
+    return result;
+  }
+
+  /** @brief Creates the bounded index pack for one range leaf. */
+  template <class F> static bool run(const F &test, std::size_t first = 0) {
+    using Pack =
+        typename Base::Matrix::TemplatesOperation::SparseDetail::MakeIndexPack<
+            Count>::type;
+    return evaluate(test, first, Pack{});
+  }
+};
+
+/**
+ * @brief Reduces one column or row using the input's logical coordinates.
+ * @tparam All Selects all instead of any.
+ * @tparam Axis0 True for a column, false for a row.
+ * @param a Input matrix.
+ * @param slice Index of the column or row to test.
+ * @return Logical reduction along the selected axis.
+ */
+template <bool All, bool Axis0, class A>
+inline bool logical_slice(const A &a, std::size_t slice) {
+  constexpr std::size_t length = Axis0 ? A::ROWS : A::COLS;
+  return LogicalRange<All, length>::run([&](std::size_t i) {
+    return nonzero_value(
+        MatrixTraversal::read(a, Axis0 ? i : slice, Axis0 ? slice : i));
+  });
+}
+
+/** @brief Both reductions on a single scalar return its truth value. */
+template <bool All, class T>
+inline auto logical_reduce(const T &x) -> decltype(nonzero_value(x)) {
+  return nonzero_value(x);
+}
+
+/**
+ * @brief Reduces the entire matrix in column order for contiguous dense reads.
+ * @param a Input matrix or vector.
+ * @return Logical reduction over all columns, including empty ones.
+ */
+template <bool All, class A>
+inline auto logical_reduce(const A &a) -> decltype(A::COLS, bool()) {
+  return LogicalRange<All, A::COLS>::run(
+      [&](std::size_t col) { return logical_slice<All, true>(a, col); });
+}
+
+/**
+ * @brief Tests a contiguous run of stored values.
+ *
+ * Passing the storage alone keeps the full sparsity pattern out of the
+ * range templates, even for very large matrices.
+ *
+ * @tparam All True for logical AND, false for logical OR.
+ * @tparam Count Number of consecutive values to test.
+ * @param values Diagonal or CSR value storage.
+ * @param first Offset of the first element.
+ * @return Logical reduction of the stored values.
+ */
+template <bool All, std::size_t Count, class Values>
+inline bool logical_values(const Values &values, std::size_t first = 0) {
+  return LogicalRange<All, Count>::run(
+      [&](std::size_t i) { return nonzero_value(values[i]); }, first);
+}
+
+/**
+ * @brief Tests only the diagonal. Off-diagonal zeros make all false for M > 1.
+ * @param a Diagonal input matrix.
+ * @return Logical reduction over the full square matrix.
+ */
+template <bool All, class T, std::size_t M>
+inline bool logical_reduce(const Matrix<DefDiag, T, M> &a) {
+  return (!All || M <= 1) && logical_values<All, M>(a.matrix.data);
+}
+
+/**
+ * @brief Tests contiguous CSR values, accounting for omitted zeros at compile
+ * time.
+ * @param a Sparse input matrix.
+ * @return False immediately for all if any coordinate is missing.
+ */
+template <bool All, class T, std::size_t M, std::size_t N, class S>
+inline bool logical_reduce(const Matrix<DefSparse, T, M, N, S> &a) {
+  constexpr std::size_t count = Matrix<DefSparse, T, M, N, S>::NumberOfValues;
+  // The CSR pattern has at most one slot per coordinate. Avoid M * N overflow.
+  constexpr bool complete = N == 0 || count / N == M;
+  return (!All || complete) && logical_values<All, count>(a.matrix.values);
+}
+
+/** @brief Retains the reduced axis as a singleton dimension. */
+template <bool Axis0, class A>
+using LogicalResult =
+    Matrix<DefDense, bool, Axis0 ? 1 : A::ROWS, Axis0 ? A::COLS : 1>;
+
+/**
+ * @brief Evaluates each output slice independently with bounded index packs.
+ * @param a Input matrix.
+ * @return One truth value per column for axis 0 or per row for axis 1.
+ */
+template <bool All, bool Axis0, class A>
+inline LogicalResult<Axis0, A> logical_axis(const A &a) {
+  LogicalResult<Axis0, A> out;
+  Base::Matrix::IndexRange::apply<Axis0 ? A::COLS : A::ROWS>(
+      [&](std::size_t i) {
+        MatrixTraversal::write(out, Axis0 ? 0 : i, Axis0 ? i : 0,
+                               logical_slice<All, Axis0>(a, i));
+      });
+  return out;
+}
+
+/**
+ * @brief Reduces a diagonal matrix using at most one stored value per slice.
+ * @param a Diagonal matrix with implicit zeros outside its diagonal.
+ * @return An all-false vector for all when M exceeds one, otherwise the
+ * truth values of the diagonal entries.
+ */
+template <bool All, bool Axis0, class T, std::size_t M>
+inline auto logical_axis(const Matrix<DefDiag, T, M> &a)
+    -> LogicalResult<Axis0, Matrix<DefDiag, T, M>> {
+  LogicalResult<Axis0, Matrix<DefDiag, T, M>> out;
+  Base::Matrix::IndexRange::apply<M>([&](std::size_t i) {
+    MatrixTraversal::write(out, Axis0 ? 0 : i, Axis0 ? i : 0,
+                           (!All || M <= 1) && nonzero_value(a.matrix.data[i]));
+  });
+  return out;
+}
+
+/**
+ * @brief Initializes the columns that contain no implicit zeros.
+ * @tparam M Number of rows in the input matrix.
+ * @tparam P CSR row pointers of the transposed sparsity pattern.
+ * @param[out] out Row vector indicating which columns are fully stored.
+ */
+template <std::size_t M, class P, class Out>
+inline void full_columns(Out &out) {
+  Base::Matrix::IndexRange::apply<Out::COLS>([&](std::size_t col) {
+    out.matrix.data[col][0] = P::list[col + 1] - P::list[col] == M;
+  });
+}
+
+/** @brief Leaves the zero-initialized result unchanged for any or no columns.
+ */
+template <class S, class Out>
+inline void seed_columns(Out &, std::false_type) {}
+
+/**
+ * @brief Gets column lengths from the pattern without transposing values.
+ * @tparam S Input sparsity pattern.
+ * @param[out] out Initial result for a column-wise all reduction.
+ */
+template <class S, class Out>
+inline void seed_columns(Out &out, std::true_type) {
+  using P = CSRPointersFromSparseAvailable<SparseAvailableTranspose<S>>;
+  full_columns<S::number_of_rows, P>(out);
+}
+
+/**
+ * @brief Updates column results in a single pass over the CSR values.
+ * @tparam All True for logical AND, false for logical OR.
+ * @tparam Count Number of stored values.
+ * @tparam I CSR column indices.
+ * @param values Stored entries, including explicit zeros.
+ * @param[in,out] out One flag per column, initialized for implicit zeros.
+ */
+template <bool All, std::size_t Count, class I, class Values, class Out>
+inline void logical_columns(const Values &values, Out &out) {
+  Base::Matrix::IndexRange::apply<Count>([&](std::size_t slot) {
+    auto &&value = out.matrix.data[I::list[slot]][0];
+    value = All ? value && nonzero_value(values[slot])
+                : value || nonzero_value(values[slot]);
+  });
+}
+
+/**
+ * @brief Tests complete CSR rows, skipping rows with an implicit zero.
+ * @tparam N Column count and length of each complete row.
+ * @param values Stored entries in row order.
+ * @param first First stored position of the row.
+ * @param count Number of entries in the row.
+ * @return True if every logical value in the row is nonzero.
+ */
+template <std::size_t N, class Values>
+inline bool logical_row(const Values &values, std::size_t first,
+                        std::size_t count, std::true_type) {
+  return count == N && logical_values<true, N>(values, first);
+}
+
+/**
+ * @brief Searches a bounded CSR span for a nonzero value.
+ * @tparam N Maximum number of entries in a row.
+ * @param values Stored entries in row order.
+ * @param first First stored position of the row.
+ * @param count Number of entries in the row.
+ * @return True if at least one stored value is nonzero.
+ */
+template <std::size_t N, class Values>
+inline bool logical_row(const Values &values, std::size_t first,
+                        std::size_t count, std::false_type) {
+  bool result = false;
+  Base::Matrix::IndexRange::apply_span<N>(first, count, [&](std::size_t i) {
+    result = result || nonzero_value(values[i]);
+  });
+  return result;
+}
+
+/**
+ * @brief Reduces each CSR row using its two adjacent row pointers.
+ * @tparam P CSR row pointers.
+ * @tparam N Number of columns in the logical matrix.
+ * @param values Stored entries in row order.
+ * @param[out] out Boolean column vector receiving the results.
+ */
+template <bool All, std::size_t N, class P, class Values, class Out>
+inline void logical_rows(const Values &values, Out &out) {
+  Base::Matrix::IndexRange::apply<Out::ROWS>([&](std::size_t row) {
+    const auto first = P::list[row];
+    out.matrix.data[0][row] =
+        logical_row<N>(values, first, P::list[row + 1] - first,
+                       std::integral_constant<bool, All>{});
+  });
+}
+
+/** @brief Reduces CSR columns using only the output vector as workspace. */
+template <bool All, bool Axis0, class T, std::size_t M, std::size_t N, class S>
+inline auto logical_axis(const Matrix<DefSparse, T, M, N, S> &a) ->
+    typename std::enable_if<Axis0, Matrix<DefDense, bool, 1, N>>::type {
+  Matrix<DefDense, bool, 1, N> out;
+  using Seed = std::integral_constant<bool, All && N != 0>;
+  seed_columns<S>(out, Seed{});
+  logical_columns<All, Matrix<DefSparse, T, M, N, S>::NumberOfValues,
+                  CSRIndicesFromSparseAvailable<S>>(a.matrix.values, out);
+  return out;
+}
+
+/** @brief Reduces CSR rows without looking up any column indices. */
+template <bool All, bool Axis0, class T, std::size_t M, std::size_t N, class S>
+inline auto logical_axis(const Matrix<DefSparse, T, M, N, S> &a) ->
+    typename std::enable_if<!Axis0, Matrix<DefDense, bool, M, 1>>::type {
+  Matrix<DefDense, bool, M, 1> out;
+  logical_rows<All, N, CSRPointersFromSparseAvailable<S>>(a.matrix.values, out);
+  return out;
+}
+
+} // namespace NumpyMathDetail
+
+/**
+ * @brief Tests whether at least one element is nonzero.
+ * @param a Scalar, vector or matrix. NaNs and infinities count as nonzero.
+ * @return True at the first nonzero value, or false for an empty input.
+ */
+template <class A>
+inline auto any(const A &a)
+    -> decltype(NumpyMathDetail::logical_reduce<false>(a)) {
+  return NumpyMathDetail::logical_reduce<false>(a);
+}
+
+/**
+ * @brief Tests whether every element is nonzero.
+ * @param a Scalar, vector or matrix, including any implicit zeros.
+ * @return False at the first zero, or true for an empty input.
+ */
+template <class A>
+inline auto all(const A &a)
+    -> decltype(NumpyMathDetail::logical_reduce<true>(a)) {
+  return NumpyMathDetail::logical_reduce<true>(a);
+}
+
+/**
+ * @brief Reduces each column with logical OR.
+ * @param a Input matrix of shape M by N.
+ * @return A 1 by N boolean row vector. Empty columns yield false.
+ */
+template <class A>
+inline auto any_axis0(const A &a) -> NumpyMathDetail::LogicalResult<true, A> {
+  return NumpyMathDetail::logical_axis<false, true>(a);
+}
+
+/**
+ * @brief Reduces each row with logical OR.
+ * @param a Input matrix of shape M by N.
+ * @return An M by 1 boolean column vector. Empty rows yield false.
+ */
+template <class A>
+inline auto any_axis1(const A &a) -> NumpyMathDetail::LogicalResult<false, A> {
+  return NumpyMathDetail::logical_axis<false, false>(a);
+}
+
+/**
+ * @brief Reduces each column with logical AND.
+ * @param a Input matrix of shape M by N.
+ * @return A 1 by N boolean row vector. Empty columns yield true.
+ */
+template <class A>
+inline auto all_axis0(const A &a) -> NumpyMathDetail::LogicalResult<true, A> {
+  return NumpyMathDetail::logical_axis<true, true>(a);
+}
+
+/**
+ * @brief Reduces each row with logical AND.
+ * @param a Input matrix of shape M by N.
+ * @return An M by 1 boolean column vector. Empty rows yield true.
+ */
+template <class A>
+inline auto all_axis1(const A &a) -> NumpyMathDetail::LogicalResult<false, A> {
+  return NumpyMathDetail::logical_axis<true, false>(a);
 }
 
 /**

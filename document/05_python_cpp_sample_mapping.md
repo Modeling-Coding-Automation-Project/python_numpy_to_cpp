@@ -10,7 +10,7 @@
 | `arithmetic_operation.py` | `arithmetic_operation.cpp` | 行列生成・積・転置・ゼロ/1/定数埋め |
 | `concatenation.py` | `concatenation.cpp` | 縦横連結、block、tile |
 | [matrix_action.py](../sample/matrix_action.py) | [matrix_action.cpp](../sample/matrix_action.cpp) | reshape、部分置換、ノルム、要素積、内積、挿入位置の探索、条件選択、非ゼロ位置 |
-| [math_operation.py](../sample/math_operation.py) | [math_operation.cpp](../sample/math_operation.cpp) | 有限値・無限大・NaN の判定、範囲制限、差分、累積和、最大・最小要素の位置、線形補間、畳み込み |
+| [math_operation.py](../sample/math_operation.py) | [math_operation.cpp](../sample/math_operation.cpp) | 有限値・無限大・NaN の判定、`any`・`all`、範囲制限、差分、累積和、線形補間、畳み込み |
 | [sorting_searching_and_counting.py](../sample/sorting_searching_and_counting.py) | [sorting_searching_and_counting.cpp](../sample/sorting_searching_and_counting.cpp) | [並べ替え・探索・カウント](./06_sorting_searching_and_counting.md) |
 | [random_generator.py](../sample/random_generator.py) | [random_generator.cpp](../sample/random_generator.cpp) | シードの再現、正規乱数、一様整数、非復元抽出 |
 | `left_divide.py` | `left_divide.cpp` | 連立方程式 `solve` |
@@ -66,6 +66,9 @@
 | `np.linalg.eig(A)` | `make_LinalgSolverEig*<...>()` + `solve_eigen_*/get_*` |
 | `np.sin(2*np.pi*time)` | `sin(2.0 * PI * time)` |
 | `np.isfinite(A)` / `np.isinf(A)` / `np.isnan(A)` | `isfinite(A)` / `isinf(A)` / `isnan(A)` |
+| `np.any(A)` / `np.all(A)` | `any(A)` / `all(A)` |
+| `np.any(A, axis=0, keepdims=True)` / `np.all(A, axis=0, keepdims=True)` | `any_axis0(A)` / `all_axis0(A)`（行ベクトル） |
+| `np.any(A, axis=1, keepdims=True)` / `np.all(A, axis=1, keepdims=True)` | `any_axis1(A)` / `all_axis1(A)`（列ベクトル） |
 | `np.clip(A, lo, hi)` | `clip(A, lo, hi)` |
 | `np.diff(A)` / `np.diff(A, axis=0)` | `diff(A)` / `diff_axis0(A)` |
 | `np.cumsum(A)` | `cumsum(A)` |

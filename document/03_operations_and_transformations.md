@@ -242,6 +242,36 @@ auto delta = diff(A);           // [[3, 5], [5, 4]]
 auto total = cumsum_axis1(A);   // [[1, 5, 14], [2, 9, 20]]
 ```
 
+### `any` と `all` による行列全体・列ごと・行ごとの判定
+
+`any(A)` は真の要素が 1 つでもあれば `true`、`all(A)` は全要素が真なら `true` を返します。たとえば、測定値に NaN が含まれるかは `any(isnan(A))`、すべての測定値が有限かは `all(isfinite(A))` で調べられます。
+
+| C++ API | 判定する範囲 | M×N 行列に対する戻り値 |
+|---|---|---|
+| `any(A)` / `all(A)` | 行列全体 | `bool` |
+| `any_axis0(A)` / `all_axis0(A)` | 列ごと | 1×N の `bool` 型の密行列 |
+| `any_axis1(A)` / `all_axis1(A)` | 行ごと | M×1 の `bool` 型の密行列 |
+
+軸を指定した結果の形状は NumPy の `keepdims=True` に対応します。次の例では、非ゼロの値が両方の行にあるのは中央の列だけです。
+
+```cpp
+auto values = make_DenseMatrix<2, 3>(-1, 2, 3, 0, 4, 0);
+bool has_nonzero = any(values);    // true
+bool no_zeros = all(values);       // false
+auto columns = all_axis0(values);  // [[false, true, false]]
+auto rows = all_axis1(values);     // [[true], [false]]
+```
+
+数値のゼロは偽で、負の値を含む非ゼロの数値、無限大、NaN は真です。複素数は実部と虚部がともにゼロのときだけ偽です。`any(x)` と `all(x)` にスカラーを渡すと、どちらもその値の真偽を返します。
+
+対角行列や疎行列では、格納されていない位置もゼロとして判定します。たとえば、2×3 の疎行列で格納要素が 0 個でも、行列にはゼロが 6 個あるので `all` は `false` です。
+
+判定範囲の長さが 0 の場合、`any` は `false`、`all` は `true` を返します。たとえば 0×3 の密行列に `all_axis0` を適用すると、結果は `[[true, true, true]]` です。行数や列数が 0 の行列を扱うときは、コンパイラによって疎行列型を作れない場合があるため、密行列を使ってください。
+
+既定の固定長ストレージ（`BASE_MATRIX_USE_STD_VECTOR_` が未定義）では、軸別の戻り値を含めて動的メモリ確保は発生しません。行列全体の判定では、`any` は最初の非ゼロ、`all` は最初のゼロで走査を終えます。
+
+[C++ サンプル](../sample/math_operation.cpp)・[Python サンプル](../sample/math_operation.py) では真を 1、偽を 0 で表示します。
+
 ---
 
 ## 3.11 1 次元の線形補間

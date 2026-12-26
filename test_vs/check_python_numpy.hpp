@@ -37,6 +37,7 @@ public:
     void check_python_numpy_math(void);
     void check_python_numpy_convolve(void);
     void check_classification_and_clip(void);
+    void check_logical_reductions(void);
     void check_differences_and_sums(void);
     void check_interp(void);
     void check_search_and_selection(void);
@@ -76,6 +77,7 @@ void CheckPythonNumpy<T>::calc(void) {
 
     check_python_numpy_convolve();
     check_classification_and_clip();
+    check_logical_reductions();
     check_differences_and_sums();
     check_interp();
     check_search_and_selection();
@@ -6027,6 +6029,73 @@ void CheckPythonNumpy<T>::check_classification_and_clip(void) {
     tester.throw_error_if_test_failed();
 }
 
+/**
+ * @brief Checks scalar, whole-matrix and axis-wise any and all reductions.
+ *
+ * @tparam T Floating-point type used for real and complex test inputs.
+ */
+template <typename T>
+void CheckPythonNumpy<T>::check_logical_reductions(void) {
+    using namespace PythonNumpy;
+    using NumpyFunctionTests::expect_matrix;
+    MCAPTester<T> tester;
+    const T nan = std::numeric_limits<T>::quiet_NaN();
+    const T inf = std::numeric_limits<T>::infinity();
+    tester.expect_near(!any(0) && !all(-T(0)) && any(nan) && all(-inf) && all(Complex<T>(0, -2)),
+        true, 0, "scalar truth values");
+    const auto a = make_DenseMatrix<2, 3>(T(0), nan, -inf, -T(0), T(-3), T(0));
+    static_assert(std::is_same<decltype(any(a)), bool>::value &&
+        std::is_same<decltype(all(a)), bool>::value, "Flat reductions must return bool.");
+    static_assert(std::is_same<decltype(any_axis0(a)), DenseMatrix_Type<bool, 1, 3>>::value &&
+        std::is_same<decltype(all_axis0(a)), DenseMatrix_Type<bool, 1, 3>>::value &&
+        std::is_same<decltype(any_axis1(a)), DenseMatrix_Type<bool, 2, 1>>::value &&
+        std::is_same<decltype(all_axis1(a)), DenseMatrix_Type<bool, 2, 1>>::value,
+        "Axis reductions must retain the reduced dimension and return dense boolean vectors.");
+    tester.expect_near(any(a) && !all(a) && !any(make_DenseMatrix<1, 2>(0, 0)) &&
+        all(make_DenseMatrix<1, 3>(inf, nan, std::numeric_limits<T>::denorm_min())),
+        true, 0, "mixed, zero and nonzero dense inputs");
+    expect_matrix(tester, any_axis0(a), {{0, 1, 1}}, "any in each column");
+    expect_matrix(tester, all_axis0(a), {{0, 1, 0}}, "all in each column");
+    expect_matrix(tester, any_axis1(a), {{1}, {1}}, "any in each row");
+    expect_matrix(tester, all_axis1(a), {{0}, {0}}, "all in each row");
+    const auto row = make_DenseMatrix<1, 3>(false, false, true);
+    tester.expect_near(any(row) && !all(row) && all(PythonNumpy::isfinite(row)), true, 0,
+        "boolean vector and byte mask");
+    expect_matrix(tester, any_axis0(row), {{0, 0, 1}}, "boolean singleton rows");
+    const auto column = make_DenseMatrix<3, 1>(Complex<T>(), Complex<T>(0, 2), Complex<T>(nan, 0));
+    expect_matrix(tester, all_axis1(column), {{0}, {1}, {1}}, "complex singleton columns");
+
+    const auto diagonal = make_DiagMatrix<2>(T(-1), T(2));
+    tester.expect_near(any(diagonal) && !all(diagonal) && all(make_DiagMatrix<1>(T(-1))),
+        true, 0, "only the singleton diagonal has no implicit zeros");
+    expect_matrix(tester, all_axis0(diagonal), {{0, 0}}, "off-diagonal zeros in each column");
+    expect_matrix(tester, any_axis1(make_DiagMatrix<2>(T(0), nan)), {{0}, {1}}, "diagonal truth by row");
+    using Pattern = SparseAvailable<ColumnAvailable<true, true, true>, ColumnAvailable<true, true, false>>;
+    const auto sparse = make_SparseMatrix<Pattern>(T(1), T(-2), nan, T(4), T(0));
+    tester.expect_near(any(sparse) && !all(sparse) && all(make_SparseMatrix<DenseAvailable<2, 2>>(1, 2, 3, 4)),
+        true, 0, "partially and fully populated CSR");
+    expect_matrix(tester, all_axis0(sparse), {{1, 0, 0}}, "stored and implicit CSR zeros");
+    expect_matrix(tester, all_axis1(sparse), {{1}, {0}}, "fully populated and incomplete CSR rows");
+    const auto partial = make_SparseMatrix<Pattern>(T(0), T(-2), nan, T(0), T(0));
+    expect_matrix(tester, any_axis0(partial), {{0, 1, 1}}, "CSR column of stored zeros");
+    expect_matrix(tester, any_axis1(partial), {{1}, {0}}, "CSR row of stored and implicit zeros");
+    const auto zeros = make_SparseMatrixEmpty<T, 2, 3>();
+    tester.expect_near(!any(zeros) && !all(zeros), true, 0, "nonempty shape with only implicit zeros");
+    expect_matrix(tester, any_axis1(zeros), {{0}, {0}}, "CSR rows without entries");
+
+    const DenseMatrix_Type<T, 0, 3> no_rows;
+    const DenseMatrix_Type<T, 2, 0> no_columns;
+    tester.expect_near(!any(no_rows) && all(no_rows) && !any(no_columns) && all(no_columns),
+        true, 0, "empty reduction identities");
+    expect_matrix(tester, any_axis0(no_rows), {{0, 0, 0}}, "any over empty columns");
+    expect_matrix(tester, all_axis0(no_rows), {{1, 1, 1}}, "all over empty columns");
+    expect_matrix(tester, any_axis1(no_columns), {{0}, {0}}, "any over empty rows");
+    expect_matrix(tester, all_axis1(no_columns), {{1}, {1}}, "all over empty rows");
+    tester.expect_near(any_axis0(no_columns).cols() == 0 && all_axis1(no_rows).rows() == 0,
+        true, 0, "empty result dimensions");
+    tester.throw_error_if_test_failed();
+}
+
 template <typename T>
 void CheckPythonNumpy<T>::check_differences_and_sums(void) {
     using namespace PythonNumpy;
@@ -6619,6 +6688,9 @@ inline void check_large_numpy_traversal() {
     tester.expect_near(locations.count == 3 && locations.rows[0] == 0 && locations.cols[0] == 256 &&
                            locations.rows[1] == 1 && locations.cols[1] == 0 && locations.cols[2] == 256,
                        true, 0, "Packed nonzero visits logical row order");
+    const auto columns = all_axis0(a);
+    tester.expect_near(!columns(0, 0) && columns(0, 256) && any_axis1(a)(0, 0),
+                       true, 0, "Packed logical reductions include the last column");
 
     DiagMatrix_Type<float, 65> diagonal;
     diagonal.fill(-2.0f);
@@ -6641,6 +6713,10 @@ inline void check_large_numpy_traversal() {
     tester.expect_near(full(0, 0) == 1 && full(1, 0) == -1 && full(256, 0) == 2 && full(257, 0) == 1 &&
                            full(258, 0) == 3,
                        true, 0, "Packed partial convolution spans");
+    values(0, 0) = values(1, 0) = 0.0f;
+    tester.expect_near(any(values) && all(ones), true, 0, "Packed logical reductions include the final element");
+    ones(256, 0) = 0.0f;
+    tester.expect_near(!all(ones), true, 0, "Packed all stops at the final zero");
     using TopLeft = DiagMatrix_Type<float, 2>;
     using TopRight = DenseMatrix_Type<float, 2, 255>;
     using BottomLeft = DenseMatrix_Type<float, 1, 2>;

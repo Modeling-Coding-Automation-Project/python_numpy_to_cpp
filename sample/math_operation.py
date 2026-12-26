@@ -41,6 +41,16 @@ print_matrix("isfinite", np.isfinite(readings))
 print_matrix("isinf", np.isinf(readings))
 print_matrix("isnan", np.isnan(readings))
 
+# Check the whole array, then each column and each row.
+print("any NaN =", int(np.any(np.isnan(readings))))
+print("all finite =", int(np.all(np.isfinite(readings))))
+values = np.array([[-1, 2, 3], [0, 4, 0]])
+print_matrix("values", values)
+print_matrix("any_axis0", np.any(values, axis=0, keepdims=True))
+print_matrix("all_axis0", np.all(values, axis=0, keepdims=True))
+print_matrix("any_axis1", np.any(values, axis=1, keepdims=True))
+print_matrix("all_axis1", np.all(values, axis=1, keepdims=True))
+
 # Clip values and compute differences and sums along each axis
 data = np.array([[-1, 1, 3], [2, 6, 9]])
 print_matrix("data", data)

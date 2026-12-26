@@ -6,6 +6,7 @@
  */
 #include "python_numpy.hpp"
 
+#include <array>
 #include <type_traits>
 #include <utility>
 
@@ -124,6 +125,27 @@ void fill_factories(FloatDense &out, float value) {
  */
 auto element_masks(const FloatDense &a) -> decltype(isfinite(a)) {
   return isfinite(a);
+}
+
+/**
+ * @brief Instantiates flat and axis-wise logical reductions at large extents.
+ *
+ * @param a Dense matrix with 500 rows and columns.
+ * @param d Diagonal input for a column-wise reduction.
+ * @param s Sparse input for a row-wise reduction.
+ * @param columns Column-wise results of any and all.
+ * @param rows Row-wise results of any and all.
+ * @return Whole-matrix results of any and all.
+ */
+std::pair<bool, bool> logical_reductions(
+    const FloatDense &a, const FloatDiag &d, const Sparse &s,
+    std::array<DenseMatrix_Type<bool, 1, 500>, 2> &columns,
+    std::array<DenseMatrix_Type<bool, 500, 1>, 2> &rows) {
+  columns[0] = any_axis0(d);
+  columns[1] = all_axis0(a);
+  rows[0] = any_axis1(a);
+  rows[1] = all_axis1(s);
+  return std::make_pair(any(a), all(a));
 }
 
 /**

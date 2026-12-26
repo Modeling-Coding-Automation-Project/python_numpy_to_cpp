@@ -1,8 +1,8 @@
 /**
  * @file math_operation.cpp
- * @brief Demonstrates element-wise math, differences, cumulative sums, extrema
- * indices, linear interpolation and convolution. The inputs match the Python
- * sample.
+ * @brief Demonstrates element-wise math, logical reductions, differences,
+ * cumulative sums, linear interpolation and convolution. The inputs match
+ * the Python sample.
  */
 #include <iomanip>
 #include <iostream>
@@ -62,6 +62,16 @@ int main() {
   print_matrix("isfinite", isfinite(readings));
   print_matrix("isinf", isinf(readings));
   print_matrix("isnan", isnan(readings));
+
+  /* Check the whole array, then each column and each row. */
+  std::cout << "any NaN = " << any(isnan(readings)) << "\n";
+  std::cout << "all finite = " << all(isfinite(readings)) << "\n";
+  const auto values = make_DenseMatrix<2, 3>(-1, 2, 3, 0, 4, 0);
+  print_matrix("values", values);
+  print_matrix("any_axis0", any_axis0(values));
+  print_matrix("all_axis0", all_axis0(values));
+  print_matrix("any_axis1", any_axis1(values));
+  print_matrix("all_axis1", all_axis1(values));
 
   /* Clip values and compute differences and sums along each axis */
   const auto data = make_DenseMatrix<2, 3>(-1, 1, 3, 2, 6, 9);
