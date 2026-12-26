@@ -125,7 +125,12 @@ class NumpyDeploy:
     def generate_matrix_cpp_code(
             matrix_in: np.ndarray,
             SparseAvailable: np.ndarray = None,
-            file_name=None):
+            file_name=None,
+            output_dir=None):
+        """Generate a C++ header for a matrix.
+
+        If output_dir is provided, save the header there. Return its file path.
+        """
 
         matrix = matrix_in
 
@@ -287,7 +292,12 @@ class NumpyDeploy:
         code_text += "#endif // " + file_header_macro_name + "\n"
 
         # write to file
-        with open(code_file_name_ext, "w") as f:
+        output_file_name = code_file_name_ext
+        if output_dir is not None:
+            os.makedirs(output_dir, exist_ok=True)
+            output_file_name = os.path.join(output_dir, code_file_name_ext)
+
+        with open(output_file_name, "w") as f:
             f.write(code_text)
 
-        return code_file_name_ext
+        return output_file_name
