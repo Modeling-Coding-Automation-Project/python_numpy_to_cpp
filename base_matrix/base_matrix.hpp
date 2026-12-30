@@ -18,6 +18,7 @@
 #include "base_matrix_numerical.hpp"
 #include "base_matrix_qr_decomposition.hpp"
 #include "base_matrix_reciprocal.hpp"
+#include "base_matrix_singular_value_decomposition.hpp"
 #include "base_matrix_sparse.hpp"
 #include "base_matrix_templates.hpp"
 #include "base_matrix_triangular_sparse.hpp"

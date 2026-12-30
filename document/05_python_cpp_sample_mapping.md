@@ -19,6 +19,7 @@
 | `qr.py` | `qr.cpp` | QR 分解 |
 | `eigen_values_vectors_real.py` | `eigen_values_vectors_real.cpp` | 実固有値・固有ベクトル |
 | `eigen_values_vectors_complex.py` | `eigen_values_vectors_complex.cpp` | 複素固有値・固有ベクトル |
+| [singular_value_decomposition.py](../sample/singular_value_decomposition.py) | [singular_value_decomposition.cpp](../sample/singular_value_decomposition.cpp) | [特異値分解（SVD）](./04_linear_algebra_samples.md#47-特異値分解svd)、行列の再構成、特異値のみの取得 |
 | `trigonometric.py` | `trigonometric.cpp` | 行列を引数にした数学関数（`sin`） |
 | （なし） | `augmented_matrix.cpp` | AugmentedMatrix の C++ 専用例 |
 
@@ -63,6 +64,8 @@
 | `np.linalg.inv(A)` | `make_LinalgSolverInv<...>().inv(A)` |
 | `np.linalg.cholesky(A).T`（上三角因子） | `make_LinalgSolverCholesky<...>().solve(A)` |
 | `np.linalg.qr(A)` | `make_LinalgSolverQR<...>()` + `solve/get_Q/get_R` |
+| `U, s, Vt = np.linalg.svd(A, full_matrices=False)` | `make_LinalgSolverSVD<decltype(A)>()` + `solve/get_U/get_singular_values/get_Vt` |
+| `s = np.linalg.svd(A, compute_uv=False)` | `make_LinalgSolverSVD<decltype(A), false>()` + `solve/get_singular_values` |
 | `np.linalg.eig(A)` | `make_LinalgSolverEig*<...>()` + `solve_eigen_*/get_*` |
 | `np.sin(2*np.pi*time)` | `sin(2.0 * PI * time)` |
 | `np.isfinite(A)` / `np.isinf(A)` / `np.isnan(A)` | `isfinite(A)` / `isinf(A)` / `isnan(A)` |
