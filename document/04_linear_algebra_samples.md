@@ -1,6 +1,6 @@
 # 04. 線形代数ソルバ（solve/inv/cholesky/qr/eig/svd）
 
-この章は `sample/left_divide.cpp` / `inverse.cpp` / `cholesky.cpp` / `qr.cpp` / `eigen_values_vectors_*.cpp` / `math_operation.cpp` の使い方をまとめたものです。
+この章は `sample/left_divide.cpp` / `inverse.cpp` / `cholesky.cpp` / `qr.cpp` / `eigen_values_vectors_*.cpp` / `singular_value_decomposition.cpp` の使い方をまとめたものです。
 
 ## 4.1 連立一次方程式（左除算）
 
@@ -89,7 +89,7 @@ LinalgSolverEig_Type<decltype(A_c)> solver_c_t = solver_c;
 
 実数の $M \times N$ 行列を $A = U S V^{\mathsf T}$ に分解します。NumPy の `full_matrices=False` に対応し、$K=\min(M,N)$ 個の特異値を大きい順に返します。`float` と `double` の密行列・対角行列・疎行列が使えます。
 
-[Python の例](../sample/math_operation.py)
+[Python の例](../sample/singular_value_decomposition.py)
 
 ```python
 A = np.array([[3., 1.], [1., 3.], [0., 0.]])
@@ -97,7 +97,7 @@ U, s, Vt = np.linalg.svd(A, full_matrices=False)
 restored = U @ np.diag(s) @ Vt
 ```
 
-[C++ の例](../sample/math_operation.cpp)
+[C++ の例](../sample/singular_value_decomposition.cpp)
 
 ```cpp
 const auto A = make_DenseMatrix<3, 2>(3.0, 1.0, 1.0, 3.0, 0.0, 0.0);
@@ -116,7 +116,7 @@ if (svd.is_valid()) {
 | `get_S()` | `np.diag(s)` | $K \times K$ の対角行列 |
 | `get_Vt()` | `Vt` | $K \times N$ の密行列。各行が右特異ベクトルの転置 |
 
-この例の特異値は $4, 2$ です。左特異ベクトルと対応する右特異ベクトルの符号を同時に反転しても積は変わりません。サンプルでは特異値と再構成した行列を表示して、Python と C++ の結果を比較します。
+この例の特異値は $4, 2$ です。サンプルでは Python と C++ の出力を比較しやすいように、$U$ の各列の先頭成分が負なら、その列と $V^{\mathsf T}$ の対応する行の符号を同時に反転して表示します。積は変わりません。再構成した行列と元の行列の差を要素ごとに絶対値で表示し、ゼロに近いことを確認します。
 
 ### 特異値だけを求める場合
 

@@ -20,7 +20,7 @@ $U$ は $M\times K$、$V^{\mathsf T}$ は $K\times N$ です。$U^{\mathsf T}U=V
 
 ## 3 行 2 列の例
 
-[Python](../../sample/math_operation.py) と [C++](../../sample/math_operation.cpp) で同じ行列を分解しています。
+[Python](../../sample/singular_value_decomposition.py) と [C++](../../sample/singular_value_decomposition.cpp) で同じ行列を分解しています。
 
 ```math
 A=\begin{bmatrix}3&1\\1&3\\0&0\end{bmatrix},\quad
@@ -36,7 +36,7 @@ U=\frac1{\sqrt2}\begin{bmatrix}1&1\\1&-1\\0&0\end{bmatrix},
 \qquad V^{\mathsf T}=\frac1{\sqrt2}\begin{bmatrix}1&1\\1&-1\end{bmatrix}.
 ```
 
-同じ添字の左右のベクトルをともに反転しても積は同じです。重複した特異値に対応する基底にはさらに回転の自由があります。サンプルでは比較しやすいよう、特異値と再構成した行列を表示します。
+同じ添字の左右のベクトルをともに反転しても積は同じです。サンプルでは $U$ の各列の先頭成分が非負になるように左右の符号をそろえ、各因子と再構成結果を表示します。重複した特異値に対応する基底にはさらに回転の自由があるため、符号をそろえても基底が一致するとは限りません。
 
 ## 片側 Jacobi 法
 

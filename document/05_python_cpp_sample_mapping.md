@@ -10,7 +10,7 @@
 | `arithmetic_operation.py` | `arithmetic_operation.cpp` | 行列生成・積・転置・ゼロ/1/定数埋め |
 | `concatenation.py` | `concatenation.cpp` | 縦横連結、block、tile |
 | [matrix_action.py](../sample/matrix_action.py) | [matrix_action.cpp](../sample/matrix_action.cpp) | reshape、部分置換、ノルム、要素積、内積、挿入位置の探索、条件選択、非ゼロ位置 |
-| [math_operation.py](../sample/math_operation.py) | [math_operation.cpp](../sample/math_operation.cpp) | 有限値・無限大・NaN の判定、`any`・`all`、範囲制限、差分、累積和、線形補間、畳み込み、[特異値分解](./04_linear_algebra_samples.md#47-特異値分解svd) |
+| [math_operation.py](../sample/math_operation.py) | [math_operation.cpp](../sample/math_operation.cpp) | 有限値・無限大・NaN の判定、`any`・`all`、範囲制限、差分、累積和、線形補間、畳み込み |
 | [sorting_searching_and_counting.py](../sample/sorting_searching_and_counting.py) | [sorting_searching_and_counting.cpp](../sample/sorting_searching_and_counting.cpp) | [並べ替え・探索・カウント](./06_sorting_searching_and_counting.md) |
 | [random_generator.py](../sample/random_generator.py) | [random_generator.cpp](../sample/random_generator.cpp) | シードの再現、正規乱数、一様整数、非復元抽出 |
 | `left_divide.py` | `left_divide.cpp` | 連立方程式 `solve` |
@@ -19,6 +19,7 @@
 | `qr.py` | `qr.cpp` | QR 分解 |
 | `eigen_values_vectors_real.py` | `eigen_values_vectors_real.cpp` | 実固有値・固有ベクトル |
 | `eigen_values_vectors_complex.py` | `eigen_values_vectors_complex.cpp` | 複素固有値・固有ベクトル |
+| [singular_value_decomposition.py](../sample/singular_value_decomposition.py) | [singular_value_decomposition.cpp](../sample/singular_value_decomposition.cpp) | [特異値分解（SVD）](./04_linear_algebra_samples.md#47-特異値分解svd)、行列の再構成、特異値のみの取得 |
 | `trigonometric.py` | `trigonometric.cpp` | 行列を引数にした数学関数（`sin`） |
 | （なし） | `augmented_matrix.cpp` | AugmentedMatrix の C++ 専用例 |
 
