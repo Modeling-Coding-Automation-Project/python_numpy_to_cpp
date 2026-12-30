@@ -50,7 +50,7 @@ jobs:
         '
     - name: Compile large public matrix operations
       if: matrix.define == '' && matrix.cxxflags == ''
-      run: "for group in 1 2 3 4; do\n  g++ -std=c++11 -O2 -Wall -Wextra -Werror -DLARGE_MATRIX_TEST_GROUP=$group\
+      run: "for group in 1 2 3 4 5; do\n  g++ -std=c++11 -O2 -Wall -Wextra -Werror -DLARGE_MATRIX_TEST_GROUP=$group\
         \ \\\n    -I ./python_numpy -I ./base_matrix \\\n    -I ./external_libraries/python_math_to_cpp/base_math\
         \ \\\n    -I ./external_libraries/python_math_to_cpp/python_math \\\n    -I\
         \ ./external_libraries/base_utility_cpp/base_utility \\\n    -c ./test_vs/compile_large_matrix.cpp\
@@ -69,7 +69,7 @@ jobs:
         \ -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64\
         \ -property installationPath`) do set \"MATRIX_VS_PATH=%%I\"\nif not defined\
         \ MATRIX_VS_PATH exit /b 1\ncall \"%MATRIX_VS_PATH%\\Common7\\Tools\\VsDevCmd.bat\"\
-        \ -no_logo -arch=x64 -host_arch=x64 || exit /b 1\nfor %%G in (1 2 3 4) do\
+        \ -no_logo -arch=x64 -host_arch=x64 || exit /b 1\nfor %%G in (1 2 3 4 5) do\
         \ (\n  cl /nologo /std:c++14 /O2 /W4 /WX /EHsc /bigobj /permissive- /c /DLARGE_MATRIX_TEST_GROUP=%%G\
         \ ^\n    /Ipython_numpy /Ibase_matrix /Iexternal_libraries/python_math_to_cpp/base_math\
         \ ^\n    /Iexternal_libraries/python_math_to_cpp/python_math /Iexternal_libraries/base_utility_cpp/base_utility\

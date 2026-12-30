@@ -552,4 +552,43 @@ float cholesky(const FloatDense &a) {
 }
 #endif
 
+#if !defined(LARGE_MATRIX_TEST_GROUP) || LARGE_MATRIX_TEST_GROUP == 5
+/**
+ * @brief Instantiates the shared dense sweep and the diagonal SVD shortcut.
+ *
+ * @tparam MatrixType Fixed 500-by-500 input matrix.
+ * @param solver Caller-owned workspace for the decomposition.
+ * @param a Matrix to factor.
+ * @param u Output buffer for left singular vectors.
+ * @param s Output buffer for the singular values.
+ * @param vt Output buffer for transposed right singular vectors.
+ */
+template <class MatrixType>
+void svd(LinalgSolverSVD<MatrixType> &solver, const MatrixType &a,
+         FloatDense &u, FloatDiag &s, FloatDense &vt) {
+  solver.solve(a);
+  solver.get_U(u);
+  solver.get_S(s);
+  solver.get_Vt(vt);
+}
+
+template void svd(LinalgSolverSVD<FloatDense> &, const FloatDense &,
+                  FloatDense &, FloatDiag &, FloatDense &);
+template void svd(LinalgSolverSVD<FloatDiag> &, const FloatDiag &,
+                  FloatDense &, FloatDiag &, FloatDense &);
+
+/**
+ * @brief Instantiates the large CSR path without singular vector storage.
+ *
+ * @param solver Workspace for the 500 independent sparse columns.
+ * @param a Matrix with a compile-time diagonal sparsity pattern.
+ * @return Smallest singular value.
+ */
+float sparse_singular_values(LinalgSolverSVD<Sparse, false> &solver,
+                             const Sparse &a) {
+  solver.solve(a);
+  return solver.get_singular_values()(499, 0);
+}
+#endif
+
 } // namespace LargeMatrixCompileTest

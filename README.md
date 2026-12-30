@@ -20,6 +20,7 @@ C++11
 - コレスキー分解
 - LU分解、行列式
 - QR分解
+- [特異値分解（SVD）](./document/04_linear_algebra_samples.md#47-特異値分解svd)
 - 固有値、固有ベクトル
 
 ## 使い方

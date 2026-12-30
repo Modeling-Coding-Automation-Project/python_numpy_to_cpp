@@ -148,7 +148,9 @@
     <ClInclude Include="..\base_matrix\base_matrix_math.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_matrix.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_qr_decomposition.hpp" />
+    <ClInclude Include="..\base_matrix\base_matrix_singular_value_decomposition.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_sparse.hpp" />
+    <ClInclude Include="..\base_matrix\base_matrix_svd_traversal.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_templates.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_triangular_sparse.hpp" />
     <ClInclude Include="..\base_matrix\base_matrix_utility.hpp" />
@@ -169,11 +171,13 @@
     <ClInclude Include="..\python_numpy\python_numpy_linalg_solver.hpp" />
     <ClInclude Include="..\python_numpy\python_numpy_math.hpp" />
     <ClInclude Include="..\python_numpy\python_numpy_random.hpp" />
+    <ClInclude Include="..\python_numpy\python_numpy_singular_value_decomposition.hpp" />
     <ClInclude Include="..\python_numpy\python_numpy_sorting_searching_and_counting.hpp" />
     <ClInclude Include="..\python_numpy\python_numpy_templates.hpp" />
     <ClInclude Include="..\python_numpy\python_numpy_transpose_operation.hpp" />
     <ClInclude Include="check_base_matrix.hpp" />
     <ClInclude Include="check_python_numpy.hpp" />
+    <ClInclude Include="check_singular_value_decomposition.hpp" />
     <ClInclude Include="check_sorting_searching_and_counting.hpp" />
     <ClInclude Include="check_static_sparse.hpp" />
     <ClInclude Include="MCAP_tester\include\MCAP_tester.hpp" />
