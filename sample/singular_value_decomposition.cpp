@@ -31,7 +31,8 @@ int main() {
   std::cout << std::fixed << std::setprecision(5);
   const auto A = make_DenseMatrix<3, 2>(3.0, 1.0, 1.0, 3.0, 0.0, 0.0);
 
-  // Equivalent to np.linalg.svd(A, full_matrices=False).
+  // Equivalent to np.linalg.svd(A, full_matrices=False). Choose the traversal
+  // automatically from the matrix type and dimensions.
   auto solver = make_LinalgSolverSVD<decltype(A)>();
   solver.solve(A);
   if (!solver.is_valid()) {
@@ -63,8 +64,9 @@ int main() {
   print_matrix("U * S * Vt", restored);
   print_matrix("abs(A - U * S * Vt)", abs(A - restored));
 
-  // Equivalent to np.linalg.svd(A, compute_uv=False).
-  LinalgSolverSVD_Type<decltype(A), false> values_only;
+  // Use the shared traversal for np.linalg.svd(A, compute_uv=False).
+  auto values_only =
+      make_LinalgSolverSVD<decltype(A), SVDMode::Shared, false>();
   values_only.solve(A);
   if (!values_only.is_valid()) {
     std::cerr << "Singular value computation failed\n";

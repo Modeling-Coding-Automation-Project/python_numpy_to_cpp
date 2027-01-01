@@ -121,7 +121,7 @@ e_{i+1}=\frac{e_i^2}{2(1+e_i)}.
 | `double` | **7**〜13 | 14〜26 | 27〜51 | 52 |
 | `float` | **4**〜6 | 7〜12 | 13〜23 | 24 |
 
-太字が既定値です。第 5 テンプレート引数で切り替えられます。入力が `float` でも、作業型を省略すると `double` で計算します。
+太字が既定値です。次のように第 2 テンプレート引数に特異ベクトルの要否を指定する場合、抽出回数は第 5 引数で切り替えられます。入力が `float` でも、作業型を省略すると `double` で計算します。
 
 ```cpp
 auto usual = make_LinalgSolverSVD<decltype(A)>();
@@ -130,15 +130,69 @@ auto full = make_LinalgSolverSVD<decltype(A), true, 32, double, 52>();
 auto single = make_LinalgSolverSVD<decltype(A_float), true, 32, float>();
 ```
 
+## 分解方式を指定する
+
+実数・複素数ともに、`make_LinalgSolverSVD` の第 2 テンプレート引数で `PythonNumpy::SVDMode` を指定できます。省略すると `Automatic` です。次の例では、同じ固定 CSR 疎行列を異なる方式で分解します。
+
+```cpp
+using namespace PythonNumpy;
+using Pattern = SparseAvailable<ColumnAvailable<true, false>,
+                                ColumnAvailable<true, true>,
+                                ColumnAvailable<false, true>>;
+const auto C = make_SparseMatrix<Pattern>(3.0, 1.0, 1.0, 3.0);
+auto automatic = make_LinalgSolverSVD<decltype(C)>();
+auto pruned = make_LinalgSolverSVD<decltype(C), SVDMode::Pruned>();
+auto values_only = make_LinalgSolverSVD<decltype(C), SVDMode::Shared, false>();
+pruned.solve(C);
+values_only.solve(C);
+
+// 自動選択の結果は solve() の前から決まっています。
+using Solver = decltype(automatic);
+constexpr auto selected = Solver::Decomposition_Type::mode;
+```
+
+| 指定値 | 入力 | 計算方法 |
+|---|---|---|
+| `Automatic` | 全形式 | 下表の条件でコンパイル時に選択します。 |
+| `Fixed` | 密・固定 CSR | すべての列対と行を固定座標に展開します。疎行列でも全行を計算対象にします。 |
+| `Pruned` | 固定 CSR | 固定座標に展開し、疎構造から不要と分かる列対や行の演算を省きます。 |
+| `Shared` | 密・固定 CSR | 短いパック展開を共有します。固定 CSR では連結成分をまたぐ列対を省きます。 |
+| `Loop` | 密・固定 CSR | 通常の `for` ループですべての列対と行を調べます。 |
+| `Diagonal` | 対角 | 対角要素の絶対値を並べ替えて直接求めます。Jacobi 回転は行いません。 |
+
+### 自動選択の条件
+
+$K=\min(M,N)$、$D=\max(M,N)$、$w$ を `std::size_t` のビット数とします。通常の設定では以下の方式になります。
+
+| 入力 | $K\le8$ かつ $D\le32$ かつ $D\le w$ | それ以外 |
+|---|---|---|
+| 密行列 | `Fixed` | `Shared` |
+| 固定 CSR 疎行列 | `Pruned` | `Shared` |
+| 対角行列 | `Diagonal` | `Diagonal` |
+
+`BASE_MATRIX_USE_FOR_LOOP_OPERATION_` を定義すると、密行列・固定 CSR 疎行列の `Automatic` は常に `Loop` を選びます。方式を明示した場合は、その指定が優先されます。
+
+`Fixed` と `Pruned` を明示する場合も、行の集合を 1 ワードで表せる $D\le w$ が必要です。入力形式やビット数の条件を満たさない指定はコンパイル時にエラーになります。列対は $K(K-1)/2$ 個あり、$K$ が大きいほどコンパイル時間やテンプレートの再帰の深さが増えるため、大きい行列では `Shared` または `Automatic` を推奨します。
+
+### 巡回上限や精度も指定する場合
+
+`make_LinalgSolverSVD` では方式を第 2 引数に置き、続けて特異ベクトルの要否、巡回上限、作業型、抽出回数を指定できます。従来の引数の順序を使うときや `LinalgSolverSVD_Type`、`LinalgSolverSVD` で型を指定するときは、方式を末尾の第 6 引数に置きます。次の例はすべて同じ型です。
+
+```cpp
+auto a = make_LinalgSolverSVD<decltype(C), SVDMode::Shared, false, 32, double, 52>();
+auto b = make_LinalgSolverSVD<decltype(C), false, 32, double, 52, SVDMode::Shared>();
+LinalgSolverSVD_Type<decltype(C), false, 32, double, 52, SVDMode::Shared> c;
+```
+
 ## 疎行列と固定サイズの展開
 
-- $K\le8$ かつ $D\le32$ でマスクが 1 ワードに収まるときは、列対の順序と対象行を C++11 のパックに展開します。初回の列長には入力の構造を使います。
+- `Fixed` と `Pruned` では列対の順序と対象行を C++11 のパックに展開します。`BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_` を定義すると、列対と対象行を再帰的に展開します。
+- `Pruned` では初回の列長に入力の構造を使います。
 - 2 列の非ゼロ候補集合を $X,Y$ とすると、内積は $X\cap Y$ だけで計算します。共通行がなければ列対自体を省略します。片側だけの行では、例えば $y_i=0$ なら $x'_i=cx_i,\ y'_i=sx_i$ の 2 つを計算します。
 - 初回は回転し得るたびに両列の候補を $X\cup Y$ に更新します。実際に回転を見送っても元の集合はこの和集合に含まれます。後続の巡回と最後の正規化は連結成分全体を上界として使います。
-- 大きい形状では `IndexRange` の短いパックを共有します。大きい CSR は列の連結成分を固定長の表にまとめ、成分をまたぐ列対を省きます。全列が 1 成分につながる場合は削減量が小さくなります。
-- `BASE_MATRIX_USE_CONVENTIONAL_TEMPLATE_PATTERN_` は小型の列対と対象行の再帰展開、`BASE_MATRIX_USE_FOR_LOOP_OPERATION_` は全行・全列対を調べる比較用の巡回に切り替えます。両方の指定時は後者を優先します。
+- `Shared` では `IndexRange` の短いパックを共有します。固定 CSR では同じ行に非ゼロ候補を持つ列をつなぎ、列の連結成分を固定長の表にまとめます。全列が 1 成分につながる場合は削減量が小さくなります。
 
-[回帰テスト](../../test_vs/check_singular_value_decomposition.hpp) の 8×6 の例では、1 巡の内積に含まれる積の数は密行列で 120、固定 CSR の初回で 6、2 巡目以降で 15 です。これはコンパイル時に確認しています。長さの計算や回転係数の算出もあるため、演算時間の比率はこの項数の比とは異なります。
+[回帰テスト](../../test_vs/check_singular_value_decomposition.hpp) の 8×6 の例では、1 巡の内積に含まれる積の数は `Fixed` で 120、`Pruned` の初回で 6、2 巡目以降で 15 です。これはコンパイル時に確認しています。長さの計算や回転係数の算出もあるため、演算時間の比率はこの項数の比とは異なります。
 
 ## ランク落ちと終了状態
 

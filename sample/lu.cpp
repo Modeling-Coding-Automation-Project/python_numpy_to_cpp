@@ -4,7 +4,7 @@
  *
  * This example constructs dense, diagonal, and sparse matrices, computes
  * their LU decompositions, prints the lower and upper triangular factors,
- * and solves a linear system using LU decomposition.
+ * and selects two different sparse traversals for the same CSR input.
  */
 #include <iostream>
 
@@ -52,12 +52,15 @@ int main() {
   auto solver_B = make_LinalgSolverLU<decltype(B)>();
   print_lu_decomposition("B", solver_B, B);
 
-  auto solver_C = make_LinalgSolverLU<decltype(C)>();
+  // Omit the second template argument to select the traversal automatically.
+  auto solver_C = make_LinalgSolverLU<decltype(C), SparseLUMode::Pruned>();
   print_lu_decomposition("C", solver_C, C);
 
+  // The type alias accepts the same mode argument as the factory.
+  LinalgSolverLU_Type<decltype(C), SparseLUMode::Shared> shared;
   auto D = make_DenseMatrix<3, 2>(2.0, 10.0, 1.0, -5.0, 0.0, 7.0);
-  auto x = solver_C.solve_refined<0>(C, D);
-  if (!solver_C.is_valid()) {
+  auto x = shared.solve_refined<0>(C, D);
+  if (!shared.is_valid()) {
     std::cerr << "LU decomposition of C failed." << std::endl;
     return 1;
   }

@@ -286,7 +286,7 @@ struct Shared {
 
 namespace SparseLUDetail {
 
-template <bool Loop> struct Traversal;
+using IndexRange::Traversal;
 
 /** @brief Visits the original CSR slots in storage order. */
 template <class Range, typename T, std::size_t M, class I, class R, class F>
@@ -825,34 +825,6 @@ namespace SparseLUDetail {
 using TemplatesOperation::SparseDetail::IndexPack;
 using TemplatesOperation::SparseDetail::MakeIndexPack;
 using TemplatesOperation::SparseDetail::mask_word_bits;
-
-/** @brief Visit runtime spans with reusable, bounded packs. */
-template <bool Loop> struct Traversal {
-  template <std::size_t Size, class F> static void each(const F &f) {
-    IndexRange::apply<Size>(f);
-  }
-
-  template <std::size_t Size, class F>
-  static void span(std::size_t first, std::size_t count, const F &f) {
-    IndexRange::apply_span<Size>(first, count, f);
-  }
-};
-
-/** @brief Conventional loops for the reference implementation. */
-template <> struct Traversal<true> {
-  template <std::size_t Size, class F> static void each(const F &f) {
-    for (std::size_t i = 0; i < Size; ++i) {
-      f(i);
-    }
-  }
-
-  template <std::size_t Size, class F>
-  static void span(std::size_t first, std::size_t count, const F &f) {
-    for (std::size_t i = first; i < first + count; ++i) {
-      f(i);
-    }
-  }
-};
 
 /** @brief One bit per row or column in the fixed-coordinate kernel. */
 constexpr std::size_t row_bit(std::size_t i) { return std::size_t(1) << i; }

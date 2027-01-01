@@ -874,7 +874,7 @@ class Jacobi
         IndexRange::apply<D>([&](std::size_t i) { x[i] -= projection * q[i]; });
       });
     });
-    const Traversal::FullMask<D, K> full{};
+    const Traversal::FullMask<D, K, Plan::mode == SVDMode::Loop> full{};
     measure(j, full);
     const bool enough = length_[j] > W(8) * std::numeric_limits<W>::epsilon();
     length_[j] = W(0);
@@ -976,6 +976,10 @@ class Jacobi
     });
   }
 
+public:
+  /** @brief Actual sweep traversal after resolving Automatic. */
+  static constexpr SVDMode mode = Plan::mode;
+
 protected:
   /** @brief Resets status and input scale before loading a new matrix. */
   void begin() {
@@ -1056,13 +1060,15 @@ protected:
  * @tparam MaxSweeps Positive upper bound on Jacobi sweeps.
  * @tparam WorkT Precision used for all rotations and reductions.
  * @tparam Bits Extraction repeat count used for normalized square roots.
+ * @tparam Mode Dense sweep traversal, selected from the shape by default.
  */
 template <typename T, std::size_t M, std::size_t N, bool ComputeVectors = true,
           std::size_t MaxSweeps = 32, typename WorkT = double,
-          int Bits = SVDDetail::DefaultBits<WorkT>::value>
+          int Bits = SVDDetail::DefaultBits<WorkT>::value,
+          SVDMode Mode = SVDMode::Automatic>
 class SingularValueDecomposition
     : public SVDDetail::Jacobi<T, M, N, ComputeVectors, MaxSweeps, WorkT, Bits,
-                               SVDDetail::DensePlan<M, N>> {
+                               SVDDetail::DensePlan<M, N, Mode>> {
 public:
   /** @brief Copies the input into the workspace and factors it without
    * modifying A. */
@@ -1084,19 +1090,22 @@ public:
  * @tparam MaxSweeps Maximum number of cyclic sweeps.
  * @tparam WorkT Rotation and accumulation precision.
  * @tparam Bits Extraction repeat count.
+ * @tparam Mode CSR sweep traversal, selected from the shape by default.
  */
 template <class Input, bool ComputeVectors = true, std::size_t MaxSweeps = 32,
           typename WorkT = double,
-          int Bits = SVDDetail::DefaultBits<WorkT>::value>
+          int Bits = SVDDetail::DefaultBits<WorkT>::value,
+          SVDMode Mode = SVDMode::Automatic>
 class CompiledSparseSVD;
 
 /** @brief Loads only stored entries and selects the matching sparse plan. */
 template <typename T, std::size_t M, std::size_t N, class I, class P,
-          bool ComputeVectors, std::size_t MaxSweeps, typename WorkT, int Bits>
+          bool ComputeVectors, std::size_t MaxSweeps, typename WorkT, int Bits,
+          SVDMode Mode>
 class CompiledSparseSVD<CompiledSparseMatrix<T, M, N, I, P>, ComputeVectors,
-                        MaxSweeps, WorkT, Bits>
+                        MaxSweeps, WorkT, Bits, Mode>
     : public SVDDetail::Jacobi<T, M, N, ComputeVectors, MaxSweeps, WorkT, Bits,
-                               SVDDetail::SparsePlan<M, N, I, P>> {
+                               SVDDetail::SparsePlan<M, N, I, P, Mode>> {
 public:
   /** @brief Clears old fill-in and scatters the new CSR values in row order. */
   void solve(const CompiledSparseMatrix<T, M, N, I, P> &a) {
@@ -1194,6 +1203,9 @@ class DiagonalSVD
   T right(std::size_t i, std::size_t j) const { return T(i == j); }
 
 public:
+  /** @brief A diagonal input always uses the direct factorization. */
+  static constexpr SVDMode mode = SVDMode::Diagonal;
+
   /** @brief Sorts magnitudes without constructing a dense matrix or rotating
    * columns. */
   void solve(const DiagMatrix<T, M> &a) {

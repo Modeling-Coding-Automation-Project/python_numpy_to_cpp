@@ -108,10 +108,13 @@ void check_factors(MCAPTester<double> &tester, const A &a, const Solver &solver,
     tester.expect_near(error_v, 0, tolerance * tolerance, message);
 }
 
-/** @brief Solves one input and checks the reduced factors and numerical rank. */
-template <class A>
+/** @brief Checks the selected traversal, reduced factors and numerical rank. */
+template <SVDMode Mode = SVDMode::Automatic, class A>
 void check_svd(MCAPTester<double> &tester, const A &a, std::size_t rank, const char *message) {
-    auto solver = make_LinalgSolverSVD<A>();
+    auto solver = make_LinalgSolverSVD<A, Mode>();
+    using Decomposition = typename decltype(solver)::Decomposition_Type;
+    static_assert(Mode == SVDMode::Automatic || Decomposition::mode == Mode,
+        "Explicit SVD traversal takes precedence over automatic selection.");
     solver.solve(a);
     check_factors(tester, a, solver, rank, message);
 }
@@ -140,9 +143,12 @@ template <class T> void check_shapes(MCAPTester<double> &tester) {
         1, "rank-one input with no structural zeros");
     const auto diag = make_DiagMatrix<4>(T(0), T(-2), T(2), T(-7));
     auto direct = make_LinalgSolverSVD<decltype(diag)>();
+    using Direct = typename decltype(direct)::Decomposition_Type;
+    static_assert(Direct::mode == SVDMode::Diagonal, "Automatic diagonal SVD bypasses Jacobi sweeps.");
     direct.solve(diag);
     check_factors(tester, diag, direct, 3, "signed diagonal with a repeated singular value");
     tester.expect_near(direct.sweeps() == 0, true, 0, "diagonal SVD needs no Jacobi sweeps");
+    check_svd<SVDMode::Diagonal>(tester, diag, 3, "explicit diagonal SVD");
 }
 
 /** @brief Checks tiny singular values separately from the overall reconstruction error. */
@@ -202,13 +208,44 @@ template <class Layout, std::size_t K, bool First> struct SparseWork<Layout, K, 
     static constexpr std::size_t pairs = 0, terms = 0;
 };
 
-/** @brief Checks fill-in during the first sweep and new overlaps on later sweeps. */
-inline void check_sparse(MCAPTester<double> &tester) {
+/** @brief Exercises every Jacobi traversal on the same small matrix with fill-in. */
+inline void check_modes(MCAPTester<double> &tester) {
     using Band = SparseAvailable<ColumnAvailable<true, true, false>,
         ColumnAvailable<false, true, true>, ColumnAvailable<false, false, true>>;
+    const auto a = make_SparseMatrixOnes<double, Band>();
+    const auto dense = a.create_dense();
+    using Sparse = LinalgSolverSVD_Type<decltype(a)>;
+    using Dense = LinalgSolverSVD_Type<decltype(dense)>;
+    using Upper = SparseMatrix_Type<float, Base::Matrix::UpperTriangularAvailable<9, 9>>;
+    using Large = LinalgSolverSVD_Type<Upper>;
+    using Tall = LinalgSolverSVD_Type<DenseMatrix_Type<double, 33, 2>>;
+    static_assert(std::is_same<Sparse, decltype(make_LinalgSolverSVD<decltype(a), SVDMode::Automatic>())>::value,
+        "Omitting the SVD mode is equivalent to Automatic.");
+#ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
+    static_assert(Sparse::Decomposition_Type::mode == SVDMode::Loop &&
+        Dense::Decomposition_Type::mode == SVDMode::Loop &&
+        Large::Decomposition_Type::mode == SVDMode::Loop &&
+        Tall::Decomposition_Type::mode == SVDMode::Loop, "Automatic SVD follows the loop setting.");
+#else
+    static_assert(Sparse::Decomposition_Type::mode == SVDMode::Pruned &&
+        Dense::Decomposition_Type::mode == SVDMode::Fixed, "Small SVD uses fixed column pairs.");
+    static_assert(Large::Decomposition_Type::mode == SVDMode::Shared &&
+        Tall::Decomposition_Type::mode == SVDMode::Shared, "Either dimension limit selects shared traversal.");
+#endif
+    check_svd(tester, a, 3, "first-sweep fill-in reaches pair (0, 2)");
+    check_svd<SVDMode::Pruned>(tester, a, 3, "pruned CSR sweep");
+    check_svd<SVDMode::Fixed>(tester, a, 3, "unpruned fixed CSR sweep");
+    check_svd<SVDMode::Shared>(tester, a, 3, "shared CSR sweep");
+    check_svd<SVDMode::Loop>(tester, a, 3, "reference CSR sweep");
+    check_svd<SVDMode::Fixed>(tester, dense, 3, "fixed dense sweep");
+    check_svd<SVDMode::Shared>(tester, dense, 3, "shared dense sweep");
+    check_svd<SVDMode::Loop>(tester, dense, 3, "reference dense sweep");
+}
+
+/** @brief Checks fill-in during the first sweep and new overlaps on later sweeps. */
+inline void check_sparse(MCAPTester<double> &tester) {
     using Arrow = SparseAvailable<ColumnAvailable<true, false, true>,
         ColumnAvailable<false, true, true>, ColumnAvailable<false, false, true>>;
-    check_svd(tester, make_SparseMatrixOnes<double, Band>(), 3, "first-sweep fill-in reaches pair (0, 2)");
     auto arrow = make_SparseMatrixOnes<double, Arrow>();
     auto solver = make_LinalgSolverSVD<decltype(arrow)>();
     solver.solve(arrow);
@@ -249,10 +286,11 @@ inline void check_sparse(MCAPTester<double> &tester) {
         tester.expect_near(values(i), reference(i), 1e-13, "dense and CSR spectra agree");
     }
 
-    // Nine columns exercise the shared traversals beyond the fixed-pair limit.
+    // Nine columns exceed the automatic fixed-pair threshold.
     using Upper = Base::Matrix::UpperTriangularAvailable<9, 9>;
     const auto upper = make_SparseMatrixOnes<float, Upper>();
     check_svd(tester, upper, 9, "shared sparse traversal");
+    check_svd<SVDMode::Pruned>(tester, upper, 9, "pruning above the automatic column threshold");
     check_svd(tester, upper.create_dense(), 9, "shared dense traversal");
 
     // Repeated coordinates can occupy more slots than the width of a row.
@@ -320,6 +358,19 @@ inline void check_options(MCAPTester<double> &tester) {
     tester.expect_near(full_bits.is_valid(), true, 0, "explicit full extraction count");
     tester.expect_near(out(0), 4, 1e-14, "largest singular value in caller-owned buffer");
     tester.expect_near(out(1), 2, 1e-14, "smallest singular value in caller-owned buffer");
+
+    using Pair = decltype(pair);
+    using Shared = LinalgSolverSVD_Type<Pair, false, 32, double, 52, SVDMode::Shared>;
+    auto shared = make_LinalgSolverSVD<Pair, SVDMode::Shared, false, 32, double, 52>();
+    static_assert(std::is_same<Shared, decltype(shared)>::value &&
+        std::is_same<Shared, decltype(make_LinalgSolverSVD<Pair, false, 32, double, 52, SVDMode::Shared>())>::value &&
+        Shared::Decomposition_Type::mode == SVDMode::Shared && !VectorAccess<Shared>::has_u &&
+        !VectorAccess<Shared>::has_vt, "Both factory forms preserve mode and values-only settings.");
+    shared.solve(pair);
+    tester.expect_near(shared.is_valid(), true, 0, "shared values-only solve converges");
+    const auto result = shared.get_singular_values();
+    tester.expect_near(result(0), out(0), 1e-14, "shared largest singular value");
+    tester.expect_near(result(1), out(1), 1e-14, "shared smallest singular value");
 }
 
 /** @brief Checks failed solves never expose stale vectors, singular values or rank. */
@@ -368,6 +419,7 @@ inline void run_all() {
     check_shapes<double>(tester);
     check_scale<float>(tester);
     check_scale<double>(tester);
+    check_modes(tester);
     check_sparse(tester);
     check_null_space(tester);
     check_options(tester);

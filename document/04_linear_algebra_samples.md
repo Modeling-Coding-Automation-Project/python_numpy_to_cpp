@@ -37,6 +37,8 @@ if (lu.is_valid()) {
 
 この例では最初の列で $|1+i|<|-2i|$ なので行交換が起きます。SciPy の `scipy.linalg.lu` は $A=P_{\rm SciPy}LU$ の順で返すため、比較には $P=P_{\rm SciPy}^{\mathsf T}$ を使います。[ピボット選択と反復改良](./detail/02_lu.md)
 
+固定 CSR 疎行列 `C` では、`make_LinalgSolverLU<decltype(C), SparseLUMode::Pruned>()` のように分解方式を指定できます。第 2 引数を省略すると従来どおり自動選択します。[各方式の違いと指定例](./detail/02_lu.md#疎行列の分解方式を指定する)・[C++ サンプル](../sample/lu.cpp)
+
 ## 4.1 連立一次方程式（左除算）
 
 ```cpp
@@ -176,6 +178,17 @@ if (solver.is_valid()) {
 }
 ```
 
+### SVD の方式を指定する場合
+
+`make_LinalgSolverSVD` は、既定では行列の格納形式とサイズから方式を自動選択します。第 2 テンプレート引数に `SVDMode` を指定すると、ソルバごとに方式を固定できます。この書き方では、特異ベクトルの要否を第 3 引数に指定します。
+
+```cpp
+auto values_only = make_LinalgSolverSVD<decltype(A), SVDMode::Shared, false>();
+values_only.solve(A);
+```
+
+この例は列対の計算処理を共有する `Shared` で特異値だけを求めます。固定 CSR 疎行列では、構造的にゼロの項を省く `Pruned` も選べます。[自動選択の条件と各方式の違い](./detail/07_svd.md#分解方式を指定する)
+
 ### 結果の確認と再利用
 
 - `solve(A)` は入力を変更しません。同じ型の行列で繰り返し呼び出せます。疎行列の場合は格納位置のパターンも一致させます。各因子も `get_U(out)`、`get_S(out)`、`get_Vt(out)` で既存の行列に書き込めます。
@@ -184,7 +197,7 @@ if (solver.is_valid()) {
 - `sweeps()` は Jacobi 法の巡回数です。対角行列は対角要素の絶対値を並べ替えて直接解くため 0 巡です。
 - `numerical_rank()` は、最大特異値に $\max(M,N)$ と入力型の機械イプシロンを掛けた値を超える特異値の個数です。ランクが $K$ 未満でも、出力の形状は変わりません。
 
-`make_LinalgSolverSVD<decltype(A)>()` は既定で特異ベクトルも求め、最大 32 巡、作業型 `double` で計算します。第 3 引数で巡回上限、第 4 引数で作業型、第 5 引数で `sqrt_extraction` の抽出回数を指定できます。複素入力でも作業型には成分の実数型を指定します。`float` 作業は入力の成分が `float` のときに選べます。[計算手順の概要](./detail/07_svd.md) を参照してください。
+`make_LinalgSolverSVD<decltype(A)>()` は既定で特異ベクトルも求め、最大 32 巡、作業型 `double` で計算します。第 2 引数に特異ベクトルの要否を指定する書き方では、第 3 引数で巡回上限、第 4 引数で作業型、第 5 引数で `sqrt_extraction` の抽出回数、第 6 引数で方式を指定できます。複素入力でも作業型には成分の実数型を指定します。`float` 作業は入力の成分が `float` のときに選べます。[計算手順の概要](./detail/07_svd.md) を参照してください。
 
 ---
 

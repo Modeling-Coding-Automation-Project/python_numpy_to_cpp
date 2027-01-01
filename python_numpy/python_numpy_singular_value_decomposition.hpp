@@ -19,6 +19,8 @@
 namespace PythonNumpy {
 
 using SVDStatus = Base::Matrix::SVDStatus;
+/** @brief Compile-time sweep options for dense, diagonal and CSR inputs. */
+using SVDMode = Base::Matrix::SVDMode;
 
 namespace LinalgSVD_Operation {
 
@@ -30,21 +32,25 @@ namespace LinalgSVD_Operation {
  * @tparam MaxSweeps Upper bound on the number of Jacobi sweeps.
  * @tparam WorkT Floating-point type for intermediate values.
  * @tparam Bits Number of extraction steps for square roots.
+ * @tparam Mode Requested traversal for this solver.
  * @tparam Storage Matrix storage tag used to select the implementation.
  */
 template <typename A_Type, bool ComputeVectors, std::size_t MaxSweeps,
-          typename WorkT, int Bits,
+          typename WorkT, int Bits, SVDMode Mode,
           typename Storage = typename A_Type::Matrix_Type>
 struct Factorization {
   using Type = Base::Matrix::SingularValueDecomposition<
       typename A_Type::Value_Complex_Type, A_Type::ROWS, A_Type::COLS,
-      ComputeVectors, MaxSweeps, WorkT, Bits>;
+      ComputeVectors, MaxSweeps, WorkT, Bits, Mode>;
 };
 
 /** @brief Orders the absolute diagonal entries without Jacobi rotations. */
 template <typename A_Type, bool ComputeVectors, std::size_t MaxSweeps,
-          typename WorkT, int Bits>
-struct Factorization<A_Type, ComputeVectors, MaxSweeps, WorkT, Bits, DefDiag> {
+          typename WorkT, int Bits, SVDMode Mode>
+struct Factorization<A_Type, ComputeVectors, MaxSweeps, WorkT, Bits, Mode,
+                     DefDiag> {
+  static_assert(Mode == SVDMode::Automatic || Mode == SVDMode::Diagonal,
+                "Diagonal SVD supports only Automatic or Diagonal.");
   using Type = Base::Matrix::DiagonalSVD<typename A_Type::Value_Complex_Type,
                                          A_Type::ROWS, ComputeVectors,
                                          MaxSweeps, WorkT, Bits>;
@@ -52,12 +58,12 @@ struct Factorization<A_Type, ComputeVectors, MaxSweeps, WorkT, Bits, DefDiag> {
 
 /** @brief Preserves the compile-time CSR pattern for sparse Jacobi sweeps. */
 template <typename A_Type, bool ComputeVectors, std::size_t MaxSweeps,
-          typename WorkT, int Bits>
-struct Factorization<A_Type, ComputeVectors, MaxSweeps, WorkT, Bits,
+          typename WorkT, int Bits, SVDMode Mode>
+struct Factorization<A_Type, ComputeVectors, MaxSweeps, WorkT, Bits, Mode,
                      DefSparse> {
   using Type =
       Base::Matrix::CompiledSparseSVD<decltype(A_Type::matrix), ComputeVectors,
-                                      MaxSweeps, WorkT, Bits>;
+                                      MaxSweeps, WorkT, Bits, Mode>;
 };
 
 } // namespace LinalgSVD_Operation
@@ -74,10 +80,13 @@ struct Factorization<A_Type, ComputeVectors, MaxSweeps, WorkT, Bits,
  * @tparam MaxSweeps Maximum number of cyclic Jacobi sweeps.
  * @tparam WorkT Internal component precision. Singular values are real.
  * @tparam Bits Extraction count passed to Base::Math::sqrt_extraction.
+ * @tparam Mode Optional traversal override. Automatic preserves the configured
+ * selection for the input shape and storage.
  */
 template <typename A_Type, bool ComputeVectors = true,
           std::size_t MaxSweeps = 32, typename WorkT = double,
-          int Bits = Base::Matrix::SVDDetail::DefaultBits<WorkT>::value>
+          int Bits = Base::Matrix::SVDDetail::DefaultBits<WorkT>::value,
+          SVDMode Mode = SVDMode::Automatic>
 class LinalgSolverSVD {
 public:
   /* Type */
@@ -95,9 +104,8 @@ public:
   static constexpr std::size_t K = ROWS < COLS ? ROWS : COLS;
   static_assert(K > 0, "SVD requires positive matrix dimensions.");
 
-  using Decomposition_Type =
-      typename LinalgSVD_Operation::Factorization<Input_Type, ComputeVectors,
-                                                  MaxSweeps, WorkT, Bits>::Type;
+  using Decomposition_Type = typename LinalgSVD_Operation::Factorization<
+      Input_Type, ComputeVectors, MaxSweeps, WorkT, Bits, Mode>::Type;
   using U_Type = Matrix<DefDense, Value_Complex_Type, ROWS, K>;
   using S_Type = Matrix<DefDiag, Value_Type, K>;
   using Vt_Type = Matrix<DefDense, Value_Complex_Type, K, COLS>;
@@ -210,22 +218,39 @@ private:
 
 /**
  * @brief Creates a reusable reduced SVD solver for matrices of type A_Type.
+ * @tparam Mode Optional traversal after the existing precision arguments.
  * @return A solver with the requested vector, sweep and precision settings.
  */
 template <typename A_Type, bool ComputeVectors = true,
           std::size_t MaxSweeps = 32, typename WorkT = double,
-          int Bits = Base::Matrix::SVDDetail::DefaultBits<WorkT>::value>
-inline LinalgSolverSVD<A_Type, ComputeVectors, MaxSweeps, WorkT, Bits>
+          int Bits = Base::Matrix::SVDDetail::DefaultBits<WorkT>::value,
+          SVDMode Mode = SVDMode::Automatic>
+inline LinalgSolverSVD<A_Type, ComputeVectors, MaxSweeps, WorkT, Bits, Mode>
 make_LinalgSolverSVD() {
-  return LinalgSolverSVD<A_Type, ComputeVectors, MaxSweeps, WorkT, Bits>();
+  return {};
+}
+
+/**
+ * @brief Selects the traversal directly after the matrix type, as for LU.
+ *
+ * @tparam Mode Explicit scoped enum, distinct from the ComputeVectors flag.
+ * @return A solver with the remaining options in their original order.
+ */
+template <typename A_Type, SVDMode Mode, bool ComputeVectors = true,
+          std::size_t MaxSweeps = 32, typename WorkT = double,
+          int Bits = Base::Matrix::SVDDetail::DefaultBits<WorkT>::value>
+inline LinalgSolverSVD<A_Type, ComputeVectors, MaxSweeps, WorkT, Bits, Mode>
+make_LinalgSolverSVD() {
+  return {};
 }
 
 /** @brief Solver type corresponding to make_LinalgSolverSVD. */
 template <typename A_Type, bool ComputeVectors = true,
           std::size_t MaxSweeps = 32, typename WorkT = double,
-          int Bits = Base::Matrix::SVDDetail::DefaultBits<WorkT>::value>
+          int Bits = Base::Matrix::SVDDetail::DefaultBits<WorkT>::value,
+          SVDMode Mode = SVDMode::Automatic>
 using LinalgSolverSVD_Type =
-    LinalgSolverSVD<A_Type, ComputeVectors, MaxSweeps, WorkT, Bits>;
+    LinalgSolverSVD<A_Type, ComputeVectors, MaxSweeps, WorkT, Bits, Mode>;
 
 } // namespace PythonNumpy
 

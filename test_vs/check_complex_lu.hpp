@@ -28,11 +28,11 @@ void check_value(MCAPTester<double> &tester, C actual, C expected,
     tester.expect_near(Parts::imag(actual), Parts::imag(expected), tolerance, message);
 }
 
-/** @brief Checks factor extraction, determinant and two independent right-hand sides. */
-template <class A, class C>
+/** @brief Checks complex factors and two right-hand sides under the selected LU policy. */
+template <SparseLUMode Mode = SparseLUMode::Automatic, class A, class C>
 void check_system(MCAPTester<double> &tester, const A &a, C determinant,
                   std::size_t pivot, const DenseMatrix_Type<C, 3, 2> &rhs) {
-    auto lu = make_LinalgSolverLU<A>();
+    auto lu = make_LinalgSolverLU<A, Mode>();
     static_assert(decltype(lu)::IS_COMPLEX &&
         std::is_same<decltype(lu.get_det()), C>::value,
         "Complex determinants must preserve the input representation.");
@@ -151,6 +151,7 @@ template <class C> void check_type(MCAPTester<double> &tester) {
         C(3, 4), C(1, -2), C(0, -6), C(2, 1), C(1, -1), C(1, 2));
     check_system(tester, dense, C(-13, 21), 1, rhs);
     check_system(tester, sparse, C(-13, 21), 1, rhs);
+    check_system<SparseLUMode::Shared>(tester, sparse, C(-13, 21), 1, rhs);
     check_system(tester, make_DiagMatrix<3>(C(3, 4), C(0, 2), C(-1)), C(8, -6), 0,
         make_DenseMatrix<3, 2>(C(-4, 3), C(7, 1), C(2, 4), C(2), C(-1, -1), C(1, -2)));
 

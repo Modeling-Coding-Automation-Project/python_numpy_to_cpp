@@ -187,6 +187,9 @@ template <class C> void check_storage(MCAPTester<double> &tester) {
     auto transposed = make_LinalgSolverSVD<decltype(wide)>();
     transposed.solve(wide);
     check_factors(tester, wide, transposed, 3, "Wide complex CSR preserves phase");
+    auto shared = make_LinalgSolverSVD<decltype(wide), SVDMode::Shared>();
+    shared.solve(wide);
+    check_factors(tester, wide, shared, 3, "Explicit shared traversal preserves wide complex CSR phases");
     a(0, 1) = a(1, 1) = C();
     sparse.solve(a);
     check_factors(tester, a, sparse, 2, "Reusing CSR workspace clears old fill-in");

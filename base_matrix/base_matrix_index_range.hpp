@@ -366,6 +366,42 @@ inline void apply_span(std::size_t first, std::size_t count,
 }
 
 /**
+ * @brief Selects the index traversal used by the LU and Jacobi kernels.
+ *
+ * @tparam Loop Use ordinary loops for the reference implementation.
+ */
+template <bool Loop> struct Traversal {
+  /** @brief Visit a fixed range in bounded index packs. */
+  template <std::size_t Size, class F> static void each(const F &f) {
+    apply<Size>(f);
+  }
+
+  /** @brief Visit a runtime subrange of at most Size entries. */
+  template <std::size_t Size, class F>
+  static void span(std::size_t first, std::size_t count, const F &f) {
+    apply_span<Size>(first, count, f);
+  }
+};
+
+/** @brief Visit the same coordinates in the same order with for loops. */
+template <> struct Traversal<true> {
+  /** @brief Visit all Size entries in ascending order. */
+  template <std::size_t Size, class F> static void each(const F &f) {
+    for (std::size_t i = 0; i < Size; ++i) {
+      f(i);
+    }
+  }
+
+  /** @brief Visit count consecutive entries starting at first. */
+  template <std::size_t Size, class F>
+  static void span(std::size_t first, std::size_t count, const F &f) {
+    for (std::size_t i = first; i < first + count; ++i) {
+      f(i);
+    }
+  }
+};
+
+/**
  * @brief Copies a long column in bounded index packs.
  *
  * @tparam T Element type used for traversal selection.

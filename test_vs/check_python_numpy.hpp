@@ -3199,6 +3199,33 @@ void CheckPythonNumpy<T>::check_python_numpy_transpose(void) {
     tester.throw_error_if_test_failed();
 }
 
+namespace SparseLUModeTests {
+
+/** @brief Checks that an explicit traversal reaches the CSR solver even with loop macros enabled. */
+template <PythonNumpy::SparseLUMode Mode, class A, class B, typename T>
+void check_mode(MCAPTester<T> &tester, const A &a, const B &rhs,
+                const B &expected, T tolerance) {
+    using namespace PythonNumpy;
+    auto solver = make_LinalgSolverLU<A, Mode>();
+    using Solver = LinalgSolverLU_Type<A, Mode>;
+    using Decomposition = typename Solver::Decomposition_Type;
+    static_assert(std::is_same<decltype(solver), Solver>::value &&
+        std::is_same<Solver, LinalgSolverLU<A, Mode>>::value,
+        "The LU factory, alias and solver class must agree on the requested mode.");
+    static_assert(Decomposition::mode == Mode, "Explicit sparse LU mode must take precedence.");
+
+    const auto x = solver.solve_refined(a, rhs);
+    tester.expect_near(solver.is_valid(), true, T(0), "Explicit sparse LU mode is valid.");
+    tester.expect_near(x.matrix.data, expected.matrix.data, tolerance,
+        "Explicit sparse LU mode refines both right-hand sides.");
+    const auto lu = (solver.get_L() * solver.get_U()).create_dense();
+    const auto pa = solver.get_P() * a;
+    tester.expect_near(lu.matrix.data, pa.matrix.data, tolerance,
+        "Explicit sparse LU mode preserves PA = LU after refinement.");
+}
+
+} // namespace SparseLUModeTests
+
 template <typename T>
 void CheckPythonNumpy<T>::check_python_numpy_lu(void) {
     using namespace PythonNumpy;
@@ -3253,6 +3280,19 @@ void CheckPythonNumpy<T>::check_python_numpy_lu(void) {
 
     // Sparse C requires two row swaps and produces fill-in during elimination.
     auto C_LU_solver = make_LinalgSolverLU<decltype(C)>();
+    using Sparse = decltype(C);
+    using AutoLU = LinalgSolverLU_Type<Sparse, SparseLUMode::Automatic>;
+    static_assert(std::is_same<decltype(C_LU_solver), AutoLU>::value &&
+        std::is_same<LinalgSolverLU<Sparse>, AutoLU>::value &&
+        std::is_same<decltype(make_LinalgSolverLU<Sparse, SparseLUMode::Automatic>()), AutoLU>::value,
+        "Omitting the sparse LU mode is equivalent to Automatic.");
+#ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
+    static_assert(AutoLU::Decomposition_Type::mode == SparseLUMode::Loop,
+        "Automatic sparse LU follows the loop setting.");
+#else
+    static_assert(AutoLU::Decomposition_Type::mode == SparseLUMode::Pruned,
+        "Automatic sparse LU prunes this small CSR pattern.");
+#endif
     static_assert(std::is_same<typename decltype(C_LU_solver)::Decomposition_Type,
         Base::Matrix::CompiledSparseLU<decltype(C.matrix)>>::value,
         "A sparse solver must factor the original CSR storage.");
@@ -3311,6 +3351,10 @@ void CheckPythonNumpy<T>::check_python_numpy_lu(void) {
     const Matrix<DefDense, T, 3, 2> X({ { 1, -2 }, { 2, 1 }, { 3, 4 } });
     const auto AX = A * X;
     const auto CX = C * X;
+    SparseLUModeTests::check_mode<SparseLUMode::Loop>(tester, C, CX, X, NEAR_LIMIT_STRICT);
+    SparseLUModeTests::check_mode<SparseLUMode::Fixed>(tester, C, CX, X, NEAR_LIMIT_STRICT);
+    SparseLUModeTests::check_mode<SparseLUMode::Pruned>(tester, C, CX, X, NEAR_LIMIT_STRICT);
+    SparseLUModeTests::check_mode<SparseLUMode::Shared>(tester, C, CX, X, NEAR_LIMIT_STRICT);
     const auto refined = C_LU_solver.solve_refined(C, CX);
     tester.expect_near(refined.matrix.data, X.matrix.data, NEAR_LIMIT_STRICT,
         "Sparse LU refines both right-hand sides.");

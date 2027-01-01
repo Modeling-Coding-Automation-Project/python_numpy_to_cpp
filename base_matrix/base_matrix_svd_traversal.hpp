@@ -11,6 +11,16 @@
 
 namespace Base {
 namespace Matrix {
+
+/**
+ * @brief Selects the Jacobi sweep traversal or the direct diagonal solver.
+ *
+ * Automatic uses the input shape, storage and build configuration. Fixed
+ * expands all column pairs, Pruned excludes structural zeros in fixed CSR,
+ * Shared reuses bounded ranges and Loop visits every pair with for loops.
+ */
+enum class SVDMode { Automatic, Loop, Fixed, Pruned, Shared, Diagonal };
+
 namespace SVDDetail {
 
 namespace Traversal {
@@ -22,13 +32,27 @@ using TemplatesOperation::SparseDetail::mask_word_bits;
 
 /** @brief Orient the working matrix with at least as many rows as columns.
  *
- * Test the dimensions before instantiating any bit masks. This also bounds
- * the number of column pairs in a fully expanded sweep to 28.
+ * Test the dimensions before instantiating any bit masks. Automatic mode
+ * expands at most 28 column pairs per sweep.
  */
 template <std::size_t M, std::size_t N> struct Shape {
   static constexpr std::size_t D = M < N ? N : M;
   static constexpr std::size_t K = M < N ? M : N;
   static constexpr bool small = K <= 8 && D <= 32 && D <= mask_word_bits;
+#ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
+  static constexpr bool reference = true;
+#else
+  static constexpr bool reference = false;
+#endif
+
+  /** @brief Apply an explicit sweep choice before the build default. */
+  static constexpr SVDMode select(SVDMode requested, bool sparse) {
+    return requested != SVDMode::Automatic ? requested
+           : reference                     ? SVDMode::Loop
+           : !small                        ? SVDMode::Shared
+           : sparse                        ? SVDMode::Pruned
+                                           : SVDMode::Fixed;
+  }
 };
 
 /** @brief Select a single structural row within a machine word. */
@@ -290,19 +314,10 @@ template <std::size_t K, class First, class Steady = First> struct Fixed {
 };
 
 /** @brief Reuse a bounded row traversal when the column supports coincide. */
-template <std::size_t D, std::size_t K> struct FullMask {
-  /** @brief Visit a full dimension, or use the reference loop if requested. */
-  template <std::size_t Size, class F> static void each(const F &f) {
-#ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
-    for (std::size_t i = 0; i < Size; ++i) {
-      f(i);
-    }
-#else
-    IndexRange::apply<Size>(f);
-#endif
-  }
+template <std::size_t D, std::size_t K, bool Loop> struct FullMask {
+  using Range = IndexRange::Traversal<Loop>;
   /** @brief Accumulate every row in order. */
-  template <class F> void dot(const F &f) const { each<D>(f); }
+  template <class F> void dot(const F &f) const { Range::template each<D>(f); }
   /** @brief Rotate both values at each row. */
   template <class F> void both(const F &f) const { dot(f); }
   /** @brief No row is known to have a zero right entry. */
@@ -312,30 +327,25 @@ template <std::size_t D, std::size_t K> struct FullMask {
   /** @brief Include the entire column in the norm. */
   template <class F> void rows(const F &f) const { dot(f); }
   /** @brief Visit the complete right factor. */
-  template <class F> void vectors(const F &f) const { each<K>(f); }
+  template <class F> void vectors(const F &f) const {
+    Range::template each<K>(f);
+  }
 };
 
 /** @brief Shared dense sweep that avoids a separate kernel per column pair. */
-template <std::size_t D, std::size_t K> struct Dense {
+template <std::size_t D, std::size_t K, bool Loop> struct Dense {
   /** @brief No shape-dependent tables are required. */
   void initialize() {}
   /** @brief A dense matrix uses the same structure on every sweep. */
   template <class F> void first(F &f) const { steady(f); }
   /** @brief Visit the strict upper triangle in lexicographic order. */
   template <class F> void steady(F &f) const {
-    const FullMask<D, K> mask{};
-#ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
-    for (std::size_t p = 0; p + 1 < K; ++p) {
-      for (std::size_t q = p + 1; q < K; ++q) {
-        f.pair(p, q, mask);
-      }
-    }
-#else
-    IndexRange::apply<K - 1>([&](std::size_t p) {
-      IndexRange::apply_span<K - 1>(p + 1, K - 1 - p,
-                                    [&](std::size_t q) { f.pair(p, q, mask); });
+    using Range = IndexRange::Traversal<Loop>;
+    const FullMask<D, K, Loop> mask{};
+    Range::template each<K - 1>([&](std::size_t p) {
+      Range::template span<K - 1>(p + 1, K - 1 - p,
+                                  [&](std::size_t q) { f.pair(p, q, mask); });
     });
-#endif
   }
 };
 
@@ -480,7 +490,7 @@ constexpr bool singletons(std::size_t first, std::size_t end) {
                                 singletons<P>(first + (end - first) / 2, end);
 }
 
-/** @brief Select the large sparse traversal before forming any bit masks. */
+/** @brief Select the shared sparse traversal without forming any bit masks. */
 template <std::size_t M, std::size_t N, class I, class P,
           bool Disjoint = (P::list[M] == 0 || (M >= N && singletons<P>(0, M)))>
 struct Shared : Components<Shape<M, N>::D, Shape<M, N>::K> {
@@ -499,44 +509,56 @@ struct Shared<M, N, I, P, true> {
   template <class F> void steady(F &) const {}
 };
 
+/** @brief Visit all pairs using the selected dense sweep implementation. */
+template <std::size_t D, std::size_t K, SVDMode Mode>
+struct DenseSweep
+    : std::conditional<Mode == SVDMode::Fixed, Fixed<K, DensePair<D, K>>,
+                       Dense<D, K, Mode == SVDMode::Loop>>::type {
+  static_assert(Mode == SVDMode::Fixed || Mode == SVDMode::Shared ||
+                    Mode == SVDMode::Loop,
+                "SVD supports Pruned only for fixed CSR matrices and "
+                "Diagonal only for diagonal matrices.");
+  static_assert(Mode != SVDMode::Fixed || D <= mask_word_bits,
+                "Fixed SVD requires one bit per working row. Use Shared mode.");
+  static constexpr SVDMode mode = Mode;
+};
+
+/** @brief Fixed and Loop visit every pair after loading the CSR entries. */
+template <std::size_t M, std::size_t N, class I, class P, SVDMode Mode>
+struct SparseSweep : DenseSweep<Shape<M, N>::D, Shape<M, N>::K, Mode> {};
+
+/** @brief Share a pair kernel within each connected CSR component. */
+template <std::size_t M, std::size_t N, class I, class P>
+struct SparseSweep<M, N, I, P, SVDMode::Shared> : Shared<M, N, I, P> {
+  static constexpr SVDMode mode = SVDMode::Shared;
+};
+
+/** @brief Expand CSR sweeps using distinct initial and steady masks. */
+template <std::size_t M, std::size_t N, class I, class P>
+struct SparseSweep<M, N, I, P, SVDMode::Pruned>
+    : Fixed<Shape<M, N>::K,
+            SparsePair<Pattern<M, N, I, P>, Shape<M, N>::K, true>,
+            SparsePair<Pattern<M, N, I, P>, Shape<M, N>::K, false>> {
+  static_assert(
+      Shape<M, N>::D <= mask_word_bits,
+      "Pruned SVD requires one bit per working row. Use Shared mode.");
+  static constexpr SVDMode mode = SVDMode::Pruned;
+};
+
 } // namespace Traversal
 
-#ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
-/** @brief Use the reference loop sweep for a dense matrix. */
-template <std::size_t M, std::size_t N>
-struct DensePlan
-    : Traversal::Dense<Traversal::Shape<M, N>::D, Traversal::Shape<M, N>::K> {};
+/** @brief Resolve the dense sweep before instantiating the Jacobi kernel. */
+template <std::size_t M, std::size_t N, SVDMode Mode = SVDMode::Automatic>
+using DensePlan =
+    Traversal::DenseSweep<Traversal::Shape<M, N>::D, Traversal::Shape<M, N>::K,
+                          Traversal::Shape<M, N>::select(Mode, false)>;
 
-/** @brief Use the same dense reference sweep after loading the CSR slots. */
-template <std::size_t M, std::size_t N, class I, class P>
-struct SparsePlan : DensePlan<M, N> {};
-#else
-/** @brief Select fixed-pair or bounded dense traversal from the input shape. */
-template <std::size_t M, std::size_t N>
-struct DensePlan
-    : std::conditional<
-          Traversal::Shape<M, N>::small,
-          Traversal::Fixed<Traversal::Shape<M, N>::K,
-                           Traversal::DensePair<Traversal::Shape<M, N>::D,
-                                                Traversal::Shape<M, N>::K>>,
-          Traversal::Dense<Traversal::Shape<M, N>::D,
-                           Traversal::Shape<M, N>::K>>::type {};
-
-/** @brief Select a component traversal for large fixed CSR patterns. */
+/** @brief Resolve the CSR sweep while retaining the original descriptor. */
 template <std::size_t M, std::size_t N, class I, class P,
-          bool Small = Traversal::Shape<M, N>::small>
-struct SparsePlan : Traversal::Shared<M, N, I, P> {};
-
-/** @brief Expand small CSR sweeps using distinct initial and steady masks. */
-template <std::size_t M, std::size_t N, class I, class P>
-struct SparsePlan<M, N, I, P, true>
-    : Traversal::Fixed<
-          Traversal::Shape<M, N>::K,
-          Traversal::SparsePair<Traversal::Pattern<M, N, I, P>,
-                                Traversal::Shape<M, N>::K, true>,
-          Traversal::SparsePair<Traversal::Pattern<M, N, I, P>,
-                                Traversal::Shape<M, N>::K, false>> {};
-#endif
+          SVDMode Mode = SVDMode::Automatic>
+using SparsePlan =
+    Traversal::SparseSweep<M, N, I, P,
+                           Traversal::Shape<M, N>::select(Mode, true)>;
 
 /**
  * @brief Traverses the initial or final column supports outside the sweeps.
@@ -545,17 +567,16 @@ struct SparsePlan<M, N, I, P, true>
 template <class Plan, std::size_t D, std::size_t K> struct Columns {
   /** @brief Pass a full row mask to the norm or normalization operation. */
   template <bool Initial, class F> static void apply(F &f) {
-    IndexRange::apply<K>(
-        [&](std::size_t j) { f.column(j, Traversal::FullMask<D, K>{}); });
+    using Mask = Traversal::FullMask<D, K, Plan::mode == SVDMode::Loop>;
+    IndexRange::apply<K>([&](std::size_t j) { f.column(j, Mask{}); });
   }
 };
 
-#ifndef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 /** @brief Prunes fixed CSR norms before rotation and normalization after
  * fill-in. */
 template <std::size_t M, std::size_t N, class I, class P, std::size_t D,
           std::size_t K>
-struct Columns<SparsePlan<M, N, I, P, true>, D, K> {
+struct Columns<Traversal::SparseSweep<M, N, I, P, SVDMode::Pruned>, D, K> {
   using Input = Traversal::Pattern<M, N, I, P>;
 
   /** @brief Expand the column masks in original index order. */
@@ -577,7 +598,6 @@ struct Columns<SparsePlan<M, N, I, P, true>, D, K> {
     visit<Layout>(f, typename Traversal::MakeIndexPack<K>::type{});
   }
 };
-#endif
 
 } // namespace SVDDetail
 } // namespace Matrix

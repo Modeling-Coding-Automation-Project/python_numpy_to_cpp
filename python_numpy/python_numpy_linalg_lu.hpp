@@ -30,16 +30,23 @@ namespace PythonNumpy {
 
 const double DEFAULT_DIVISION_MIN_LINALG_LU = 1.0e-10;
 
+/** @brief Compile-time traversal options for fixed CSR factorization. */
+using SparseLUMode = Base::Matrix::SparseLUMode;
+
 namespace LinalgLU_Operation {
 
 /**
  * @brief Selects compact dense LU for dense and diagonal matrix types.
  *
  * @tparam A_Type Matrix type used to construct the solver.
+ * @tparam Mode Dense and diagonal solvers accept only Automatic.
  * @tparam Sparse Whether the solver uses the input CSR pattern.
  */
-template <typename A_Type, bool Sparse = Is_Sparse_Matrix<A_Type>::value>
+template <typename A_Type, SparseLUMode Mode,
+          bool Sparse = Is_Sparse_Matrix<A_Type>::value>
 struct Factorization {
+  static_assert(Mode == SparseLUMode::Automatic,
+                "An explicit sparse LU mode requires a sparse matrix type.");
   using T = typename A_Type::Value_Complex_Type;
   static constexpr std::size_t M = A_Type::ROWS;
   using Type = Base::Matrix::LUDecomposition<T, M>;
@@ -69,10 +76,12 @@ struct Factorization {
  * the persistent factors, so the wrapper needs no additional work matrices.
  *
  * @tparam A_Type Sparse matrix type whose CSR structure selects the solver.
+ * @tparam Mode Traversal passed to the compiled sparse decomposition.
  */
-template <typename A_Type> struct Factorization<A_Type, true> {
+template <typename A_Type, SparseLUMode Mode>
+struct Factorization<A_Type, Mode, true> {
   using Input = decltype(A_Type::matrix);
-  using Type = Base::Matrix::CompiledSparseLU<Input>;
+  using Type = Base::Matrix::CompiledSparseLU<Input, false, Mode>;
 
   /** @brief Passes the sparse values and their compile-time pattern to LU. */
   static void solve_sparse(Type &lu, const Input &A) { lu.solve(A); }
@@ -97,9 +106,12 @@ template <typename A_Type> struct Factorization<A_Type, true> {
  * LUDecomposition. The solver retains its storage type across calls to solve.
  *
  * @tparam A_Type The type of the matrix (dense, diagonal, or sparse).
+ * @tparam Mode Sparse traversal override. Automatic preserves the configured
+ * selection, available as Decomposition_Type::mode for sparse matrices.
  */
-template <typename A_Type> class LinalgSolverLU {
-  using Factorization = LinalgLU_Operation::Factorization<A_Type>;
+template <typename A_Type, SparseLUMode Mode = SparseLUMode::Automatic>
+class LinalgSolverLU {
+  using Factorization = LinalgLU_Operation::Factorization<A_Type, Mode>;
 
 public:
   /* Type */
@@ -299,23 +311,20 @@ private:
 /* make LinalgSolverLU */
 
 /**
- * @brief Creates an instance of LinalgSolverLU for the specified matrix type.
- *
- * This function is a factory function that creates and returns an instance of
- * LinalgSolverLU for the given matrix type A_Type. It is used to simplify the
- * creation of the solver object.
+ * @brief Creates a partial-pivoted LU solver with optional CSR traversal.
  *
  * @tparam A_Type The type of the matrix (dense, diagonal, or sparse).
- * @return An instance of LinalgSolverLU for the specified matrix type.
+ * @tparam Mode Selects the sparse LU algorithm for this solver at compile time.
+ * @return A reusable solver for the requested matrix type and traversal.
  */
-template <typename A_Type>
-inline auto make_LinalgSolverLU(void) -> LinalgSolverLU<A_Type> {
-
-  return LinalgSolverLU<A_Type>();
+template <typename A_Type, SparseLUMode Mode = SparseLUMode::Automatic>
+inline auto make_LinalgSolverLU(void) -> LinalgSolverLU<A_Type, Mode> {
+  return {};
 }
 
-/* LinalgSolverLU Type */
-template <typename A_Type> using LinalgSolverLU_Type = LinalgSolverLU<A_Type>;
+/** @brief Solver type corresponding to make_LinalgSolverLU<A_Type, Mode>(). */
+template <typename A_Type, SparseLUMode Mode = SparseLUMode::Automatic>
+using LinalgSolverLU_Type = LinalgSolverLU<A_Type, Mode>;
 
 } // namespace PythonNumpy
 
