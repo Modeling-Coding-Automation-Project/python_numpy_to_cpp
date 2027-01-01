@@ -16,8 +16,7 @@
  * imaginary parts of type T. Provides constructors, copy/move semantics,
  * arithmetic operators, and compound assignment operators for complex number
  * manipulation.
- * - Is_Complex_Type<T>: Type trait to determine if a type is a specialization
- * of Complex<T>.
+ * - Is_Complex_Type<T>: Recognizes Complex<T> and std::complex<T>.
  */
 #ifndef BASE_MATRIX_COMPLEX_HPP_
 #define BASE_MATRIX_COMPLEX_HPP_
@@ -27,7 +26,9 @@
 #include "base_math.hpp"
 #include "base_utility.hpp"
 
+#include <complex>
 #include <cstddef>
+#include <type_traits>
 #include <utility>
 
 namespace Base {
@@ -696,12 +697,80 @@ inline Complex<T> complex_sign(const Complex<T> &a_comp,
   return result;
 }
 
-/* Tmeplate to judge Complex type or not */
-// default
+/** @brief Identifies complex elements independently of their representation. */
 template <typename T> struct Is_Complex_Type : std::false_type {};
 
-// is Complex
 template <typename T> struct Is_Complex_Type<Complex<T>> : std::true_type {};
+template <typename T>
+struct Is_Complex_Type<std::complex<T>> : std::true_type {};
+
+/**
+ * @brief Accesses scalar components without assuming a particular layout.
+ *
+ * The primary template keeps real-valued algorithms scalar. Specializations
+ * provide the same operations for both complex representations.
+ * @tparam T Element type stored in the matrix.
+ */
+template <typename T> struct ComplexTraits {
+  using Real = T;
+  static T real(T x) { return x; }
+  static T imag(T) { return T(0); }
+  static T conj(T x) { return x; }
+  static T make(T r, T) { return r; }
+};
+
+/** @brief Reads and constructs the library's two-component scalar. */
+template <typename T> struct ComplexTraits<Complex<T>> {
+  using Real = T;
+  using C = Complex<T>;
+  static T real(const C &z) { return z.real; }
+  static T imag(const C &z) { return z.imag; }
+  static C conj(const C &z) { return C(z.real, -z.imag); }
+  static C make(T r, T i) { return C(r, i); }
+};
+
+/** @brief Accesses standard complex values through their public interface. */
+template <typename T> struct ComplexTraits<std::complex<T>> {
+  using Real = T;
+  using C = std::complex<T>;
+  static T real(const C &z) { return z.real(); }
+  static T imag(const C &z) { return z.imag(); }
+  static C conj(const C &z) { return C(z.real(), -z.imag()); }
+  static C make(T r, T i) { return C(r, i); }
+};
+
+/**
+ * @brief Converts the precision or representation of a matrix element.
+ * @tparam To Destination scalar. A complex source requires a complex target.
+ * @param x Input element, with an implicit zero imaginary part if real.
+ */
+template <typename To, typename From> inline To complex_cast(const From &x) {
+  static_assert(!Is_Complex_Type<From>::value || Is_Complex_Type<To>::value,
+                "A complex element requires a complex destination.");
+  using R = typename ComplexTraits<To>::Real;
+  return ComplexTraits<To>::make(static_cast<R>(ComplexTraits<From>::real(x)),
+                                 static_cast<R>(ComplexTraits<From>::imag(x)));
+}
+
+/** @brief Rejects binary32 infinities and NaNs before arithmetic or promotion.
+ */
+inline bool finite_scalar(float x) {
+  return (Base::Math::bitcast_u32(x) & 0x7f800000U) != 0x7f800000U;
+}
+
+/** @brief Checks the exponent field of a binary64 component. */
+inline bool finite_scalar(double x) {
+  return (Base::Math::bitcast_u64(x) & 0x7ff0000000000000ULL) !=
+         0x7ff0000000000000ULL;
+}
+
+/** @brief Tests both components in their original precision. */
+template <class C>
+inline typename std::enable_if<Is_Complex_Type<C>::value, bool>::type
+finite_scalar(const C &z) {
+  return finite_scalar(ComplexTraits<C>::real(z)) &&
+         finite_scalar(ComplexTraits<C>::imag(z));
+}
 
 } // namespace Matrix
 } // namespace Base

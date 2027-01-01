@@ -33,6 +33,11 @@ template <typename U> struct UnderlyingType<Complex<U>> {
   using Type = U;
 };
 
+/** @brief Uses the component precision of a standard complex matrix. */
+template <typename U> struct UnderlyingType<std::complex<U>> {
+  using Type = U;
+};
+
 namespace ComplexOperation {
 
 template <typename T, typename Complex_T, std::size_t M, std::size_t N,
@@ -59,7 +64,14 @@ struct GetRealFromComplexDenseMatrix<T, Complex_T, M, N, true> {
   static Base::Matrix::Matrix<T, M, N>
   get(const Base::Matrix::Matrix<Complex_T, M, N> &input) {
 
-    return Base::Matrix::get_real_matrix_from_complex_matrix(input);
+    Base::Matrix::Matrix<T, M, N> out;
+    Base::Matrix::IndexRange::apply<N>([&](std::size_t j) {
+      Base::Matrix::IndexRange::apply<M>([&](std::size_t i) {
+        out.data[j][i] =
+            Base::Matrix::ComplexTraits<Complex_T>::real(input.data[j][i]);
+      });
+    });
+    return out;
   }
 };
 
@@ -80,7 +92,7 @@ struct GetRealFromComplexDenseMatrix<T, Complex_T, M, N, false> {
   static Base::Matrix::Matrix<T, M, N>
   get(const Base::Matrix::Matrix<T, M, N> &input) {
 
-    return input.matrix;
+    return input;
   }
 };
 
@@ -107,7 +119,14 @@ struct GetImagFromComplexDenseMatrix<T, Complex_T, M, N, true> {
   static Base::Matrix::Matrix<T, M, N>
   get(const Base::Matrix::Matrix<Complex_T, M, N> &input) {
 
-    return Base::Matrix::get_imag_matrix_from_complex_matrix(input);
+    Base::Matrix::Matrix<T, M, N> out;
+    Base::Matrix::IndexRange::apply<N>([&](std::size_t j) {
+      Base::Matrix::IndexRange::apply<M>([&](std::size_t i) {
+        out.data[j][i] =
+            Base::Matrix::ComplexTraits<Complex_T>::imag(input.data[j][i]);
+      });
+    });
+    return out;
   }
 };
 
@@ -128,7 +147,7 @@ struct GetImagFromComplexDenseMatrix<T, Complex_T, M, N, false> {
    * dimensions M x N.
    */
   static Base::Matrix::Matrix<T, M, N>
-  get(const Base::Matrix::Matrix<T, M, N> &input) {
+  get(const Base::Matrix::Matrix<T, M, N> &) {
 
     Base::Matrix::Matrix<T, M, N> result;
     return result;
@@ -156,7 +175,11 @@ struct GetRealFromComplexDiagMatrix<T, Complex_T, M, true> {
   static Base::Matrix::DiagMatrix<T, M>
   get(const Base::Matrix::DiagMatrix<Complex_T, M> &input) {
 
-    return Base::Matrix::get_real_matrix_from_complex_matrix(input);
+    Base::Matrix::DiagMatrix<T, M> out;
+    Base::Matrix::IndexRange::apply<M>([&](std::size_t i) {
+      out.data[i] = Base::Matrix::ComplexTraits<Complex_T>::real(input.data[i]);
+    });
+    return out;
   }
 };
 
@@ -176,7 +199,7 @@ struct GetRealFromComplexDiagMatrix<T, Complex_T, M, false> {
   static Base::Matrix::DiagMatrix<T, M>
   get(const Base::Matrix::DiagMatrix<T, M> &input) {
 
-    return input.matrix;
+    return input;
   }
 };
 
@@ -202,7 +225,11 @@ struct GetImagFromComplexDiagMatrix<T, Complex_T, M, true> {
   static Base::Matrix::DiagMatrix<T, M>
   get(const Base::Matrix::DiagMatrix<Complex_T, M> &input) {
 
-    return Base::Matrix::get_imag_matrix_from_complex_matrix(input);
+    Base::Matrix::DiagMatrix<T, M> out;
+    Base::Matrix::IndexRange::apply<M>([&](std::size_t i) {
+      out.data[i] = Base::Matrix::ComplexTraits<Complex_T>::imag(input.data[i]);
+    });
+    return out;
   }
 };
 
@@ -222,7 +249,7 @@ struct GetImagFromComplexDiagMatrix<T, Complex_T, M, false> {
    * with size M.
    */
   static Base::Matrix::DiagMatrix<T, M>
-  get(const Base::Matrix::DiagMatrix<T, M> &input) {
+  get(const Base::Matrix::DiagMatrix<T, M> &) {
 
     Base::Matrix::DiagMatrix<T, M> result;
     return result;
@@ -274,7 +301,14 @@ struct GetRealFromComplexSparseMatrix<T, Complex_T, M, N, SparseAvailable,
   get(const BaseMatrixSparseMatrix_Type<Complex_T, M, N, SparseAvailable>
           &input) {
 
-    return Base::Matrix::get_real_matrix_from_complex_matrix(input);
+    BaseMatrixSparseMatrix_Type<T, M, N, SparseAvailable> out;
+    Base::Matrix::IndexRange::apply<
+        CSRPointersFromSparseAvailable<SparseAvailable>::list[M]>(
+        [&](std::size_t i) {
+          out.values[i] =
+              Base::Matrix::ComplexTraits<Complex_T>::real(input.values[i]);
+        });
+    return out;
   }
 };
 
@@ -298,7 +332,7 @@ struct GetRealFromComplexSparseMatrix<T, Complex_T, M, N, SparseAvailable,
   static BaseMatrixSparseMatrix_Type<T, M, N, SparseAvailable>
   get(const BaseMatrixSparseMatrix_Type<T, M, N, SparseAvailable> &input) {
 
-    return input.matrix;
+    return input;
   }
 };
 
@@ -328,7 +362,14 @@ struct GetImagFromComplexSparseMatrix<T, Complex_T, M, N, SparseAvailable,
   get(const BaseMatrixSparseMatrix_Type<Complex_T, M, N, SparseAvailable>
           &input) {
 
-    return Base::Matrix::get_imag_matrix_from_complex_matrix(input);
+    BaseMatrixSparseMatrix_Type<T, M, N, SparseAvailable> out;
+    Base::Matrix::IndexRange::apply<
+        CSRPointersFromSparseAvailable<SparseAvailable>::list[M]>(
+        [&](std::size_t i) {
+          out.values[i] =
+              Base::Matrix::ComplexTraits<Complex_T>::imag(input.values[i]);
+        });
+    return out;
   }
 };
 
@@ -351,9 +392,9 @@ struct GetImagFromComplexSparseMatrix<T, Complex_T, M, N, SparseAvailable,
    * sparse matrix of type T with dimensions M x N.
    */
   static BaseMatrixSparseMatrix_Type<T, M, N, SparseAvailable>
-  get(const BaseMatrixSparseMatrix_Type<T, M, N, SparseAvailable> &input) {
+  get(const BaseMatrixSparseMatrix_Type<T, M, N, SparseAvailable> &) {
 
-    return input.matrix;
+    return BaseMatrixSparseMatrix_Type<T, M, N, SparseAvailable>();
   }
 };
 

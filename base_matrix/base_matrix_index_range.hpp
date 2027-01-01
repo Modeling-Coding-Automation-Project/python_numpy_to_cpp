@@ -120,6 +120,7 @@ using IsBuiltinScalar =
 
 template <typename T> struct UsePack : IsBuiltinScalar<T> {};
 template <typename T> struct UsePack<Complex<T>> : IsBuiltinScalar<T> {};
+template <typename T> struct UsePack<std::complex<T>> : IsBuiltinScalar<T> {};
 #endif
 
 /**

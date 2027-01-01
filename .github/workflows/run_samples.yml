@@ -152,10 +152,10 @@ jobs:
         diff -u "$RUNNER_TEMP/math_operation.py.txt" "$RUNNER_TEMP/math_operation.cpp.txt"
 
         '
-    - name: Compare sorting, searching, counting and SVD with NumPy
+    - name: Compare sorting, searching, counting and decompositions with Python
       shell: bash
       run: |
-        for sample in sorting_searching_and_counting singular_value_decomposition; do
+        for sample in sorting_searching_and_counting singular_value_decomposition complex_decompositions; do
           /opt/venv_py_sim_manager/bin/python3 "./sample/$sample.py" | tee "$RUNNER_TEMP/$sample.py.txt"
           g++ -std=c++11 -O2 -Wall -Wextra -Werror \
             -I ./python_numpy -I ./base_matrix \

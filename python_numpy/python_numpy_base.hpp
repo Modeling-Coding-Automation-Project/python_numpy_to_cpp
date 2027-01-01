@@ -2315,6 +2315,24 @@ inline auto operator*(const Matrix<DefDense, T, M, N> &A,
   return Matrix<DefDense, T, M, N>(std::move(A.matrix * B.matrix));
 }
 
+/** @brief Scales columns of a complex matrix by a real diagonal matrix. */
+template <class C, std::size_t M, std::size_t N>
+inline typename std::enable_if<Is_Complex_Type<C>::value,
+                               Matrix<DefDense, C, M, N>>::type
+operator*(const Matrix<DefDense, C, M, N> &a,
+          const Matrix<DefDiag, typename UnderlyingType<C>::Type, N> &s) {
+  return Matrix<DefDense, C, M, N>(a.matrix * s.matrix);
+}
+
+/** @brief Scales rows of a complex matrix by a real diagonal matrix. */
+template <class C, std::size_t M, std::size_t N>
+inline typename std::enable_if<Is_Complex_Type<C>::value,
+                               Matrix<DefDense, C, M, N>>::type
+operator*(const Matrix<DefDiag, typename UnderlyingType<C>::Type, M> &s,
+          const Matrix<DefDense, C, M, N> &a) {
+  return Matrix<DefDense, C, M, N>(s.matrix * a.matrix);
+}
+
 /**
  * @brief Multiplies a dense matrix and a sparse matrix.
  *

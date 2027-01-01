@@ -1,4 +1,7 @@
 ﻿#include "check_base_matrix.hpp"
+#include "check_complex_eigen.hpp"
+#include "check_complex_lu.hpp"
+#include "check_complex_svd.hpp"
 #include "check_python_numpy.hpp"
 #include "check_singular_value_decomposition.hpp"
 #include "check_sorting_searching_and_counting.hpp"
@@ -26,6 +29,9 @@ int main() {
     check_large_numpy_traversal();
 #endif
 
+    ComplexLUTests::run_all();
+    ComplexEigenTests::run_all();
+    ComplexSVDTests::run_all();
     SingularValueDecompositionTests::run_all();
     SortingSearchingAndCountingTests::run_all();
     StaticSparseTests::run_all();

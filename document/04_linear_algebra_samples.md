@@ -1,6 +1,41 @@
-# 04. 線形代数ソルバ（solve/inv/cholesky/qr/eig/svd）
+# 04. 線形代数ソルバ（solve/inv/lu/cholesky/qr/eig/svd）
 
-この章は `sample/left_divide.cpp` / `inverse.cpp` / `cholesky.cpp` / `qr.cpp` / `eigen_values_vectors_*.cpp` / `singular_value_decomposition.cpp` の使い方をまとめたものです。
+この章では線形代数ソルバの生成、実行、結果の確認方法を説明します。
+
+## 複素行列を入力する場合
+
+LU 分解、固有値分解、SVD は、密行列・対角行列・固定 CSR 疎行列で `PythonNumpy::Complex<T>` と `std::complex<T>` を受け取ります。`T` は `float` または `double` です。次の例は [C++](../sample/complex_decompositions.cpp) と [Python](../sample/complex_decompositions.py) で同じ複素行列を使います。
+
+```cpp
+#include "python_numpy.hpp"
+#include <complex>
+using namespace PythonNumpy;
+
+using C = std::complex<double>;  // PythonNumpy::Complex<double> も指定可能
+const auto A = make_DenseMatrix<2, 2>(C(1, 1), C(0, 2), C(0, -2), C(4, 1));
+```
+
+| 分解 | 結果の型 | 検算 |
+|---|---|---|
+| LU | `P`、`L`、`U`、行列式は `C` | $PA=LU$ |
+| 固有値分解 | 固有値と右固有ベクトルは既定で `C` | $AV=V\operatorname{diag}(\lambda)$ |
+| 薄い SVD | `U` と `Vh` は `C`、特異値は実数 `T` | $A=USV^{\mathsf H}$ |
+
+行列の `.real()`、`.imag()` はどちらの表現でも実数行列を返します。要素 `z` から直接読む場合はライブラリ型なら `z.real` と `z.imag`、標準型なら `z.real()` と `z.imag()` です。既定の固定長配列設定では分解のための動的確保はありません。`BASE_MATRIX_USE_STD_VECTOR_` を有効にすると、行列などの格納に `std::vector` を使います。
+
+### LU 分解
+
+```cpp
+auto lu = make_LinalgSolverLU<decltype(A)>();
+lu.solve(A);
+if (lu.is_valid()) {
+  auto det = lu.get_det();  // -1 + 5i
+  auto pa = lu.get_P() * A;
+  auto factors = (lu.get_L() * lu.get_U()).create_dense();
+}
+```
+
+この例では最初の列で $|1+i|<|-2i|$ なので行交換が起きます。SciPy の `scipy.linalg.lu` は $A=P_{\rm SciPy}LU$ の順で返すため、比較には $P=P_{\rm SciPy}^{\mathsf T}$ を使います。[ピボット選択と反復改良](./detail/02_lu.md)
 
 ## 4.1 連立一次方程式（左除算）
 
@@ -77,17 +112,24 @@ NumPy 対応: `np.linalg.eig(A_r)`
 ## 4.6 固有値・固有ベクトル（複素）
 
 ```cpp
-auto solver_c = make_LinalgSolverEig<decltype(A_c)>();
-LinalgSolverEig_Type<decltype(A_c)> solver_c_t = solver_c;
+auto eig = make_LinalgSolverEig<decltype(A)>();
+eig.solve_eigen_values_and_vectors(A);
+if (eig.eigen_values_converged() && eig.eigen_vectors_converged()) {
+  auto lambda = eig.get_eigen_values();
+  auto V = eig.get_eigen_vectors();
+  auto residual = eig.check_validity(A);
+}
 ```
 
-`sample/eigen_values_vectors_complex.cpp` では、複素型結果（実部・虚部）を表示し、`A*V - V*D` で検証しています。
+冒頭の行列の固有値は $i$ と $5+i$ です。順番や固有ベクトルの位相は一意に決まらないため、列ごとに $Av_j-\lambda_jv_j$ を検算します。密・疎行列では `check_validity(A)` で残差行列を取得できます。対角行列では対角要素がそのまま固有値、単位行列が固有ベクトルです。
+
+[実数入力の例](../sample/eigen_values_vectors_complex.cpp) は既定で `PythonNumpy::Complex<T>` を返します。実数行列 `R` から標準型の出力を得る場合は `make_LinalgSolverEig<decltype(R), std::complex<double>>()` とします。成分精度は入力に合わせてください。`make_LinalgSolverEigReal` は実行列の実固有値用です。
 
 ---
 
 ## 4.7 特異値分解（SVD）
 
-実数の $M \times N$ 行列を $A = U S V^{\mathsf T}$ に分解します。NumPy の `full_matrices=False` に対応し、$K=\min(M,N)$ 個の特異値を大きい順に返します。`float` と `double` の密行列・対角行列・疎行列が使えます。
+実数または複素数の $M \times N$ 行列を $A = U S V^{\mathsf H}$ に分解します。$\mathsf H$ は共役転置で、実数なら転置と同じです。NumPy の `full_matrices=False` に対応し、$K=\min(M,N)$ 個の非負の特異値を大きい順に返します。
 
 [Python の例](../sample/singular_value_decomposition.py)
 
@@ -114,13 +156,15 @@ if (svd.is_valid()) {
 | `get_U()` | `U` | $M \times K$ の密行列。各列が左特異ベクトル |
 | `get_singular_values()` | `s.reshape(-1, 1)` | $K \times 1$ の列ベクトル |
 | `get_S()` | `np.diag(s)` | $K \times K$ の対角行列 |
-| `get_Vt()` | `Vt` | $K \times N$ の密行列。各行が右特異ベクトルの転置 |
+| `get_Vh()` または `get_Vt()` | `Vh`（実数例の `Vt`） | $K \times N$ の密行列。各行が右特異ベクトルの共役転置 |
+
+複素行列でも `svd.get_U() * svd.get_S() * svd.get_Vh()` と書けます。`get_S()` は実数の対角行列のまま乗算でき、追加の共役操作は不要です。冒頭の複素行列の特異値は $\sqrt{26}$ と $1$ です。
 
 この例の特異値は $4, 2$ です。サンプルでは Python と C++ の出力を比較しやすいように、$U$ の各列の先頭成分が負なら、その列と $V^{\mathsf T}$ の対応する行の符号を同時に反転して表示します。積は変わりません。再構成した行列と元の行列の差を要素ごとに絶対値で表示し、ゼロに近いことを確認します。
 
 ### 特異値だけを求める場合
 
-NumPy の `np.linalg.svd(A, compute_uv=False)` には第 2 テンプレート引数の `false` が対応します。特異ベクトルを求める処理を省き、`get_U()` と `get_Vt()` は使えなくなります。次の例では出力先をあらかじめ用意しています。
+NumPy の `np.linalg.svd(A, compute_uv=False)` には第 2 テンプレート引数の `false` が対応します。特異ベクトルの処理を省き、`get_U()`、`get_Vh()`、`get_Vt()` は使えなくなります。次の例では出力先をあらかじめ用意しています。
 
 ```cpp
 using Solver = LinalgSolverSVD_Type<decltype(A), false>;
@@ -140,7 +184,7 @@ if (solver.is_valid()) {
 - `sweeps()` は Jacobi 法の巡回数です。対角行列は対角要素の絶対値を並べ替えて直接解くため 0 巡です。
 - `numerical_rank()` は、最大特異値に $\max(M,N)$ と入力型の機械イプシロンを掛けた値を超える特異値の個数です。ランクが $K$ 未満でも、出力の形状は変わりません。
 
-`make_LinalgSolverSVD<decltype(A)>()` は既定で特異ベクトルも求め、最大 32 巡、作業型 `double` で計算します。第 3 引数で巡回上限、第 4 引数で作業型、第 5 引数で `sqrt_extraction` の抽出回数を指定できます。作業型に `float` を指定できるのは入力も `float` のときです。出力は入力と同じ要素型です。[計算手順の概要](./detail/07_svd.md) を参照してください。
+`make_LinalgSolverSVD<decltype(A)>()` は既定で特異ベクトルも求め、最大 32 巡、作業型 `double` で計算します。第 3 引数で巡回上限、第 4 引数で作業型、第 5 引数で `sqrt_extraction` の抽出回数を指定できます。複素入力でも作業型には成分の実数型を指定します。`float` 作業は入力の成分が `float` のときに選べます。[計算手順の概要](./detail/07_svd.md) を参照してください。
 
 ---
 

@@ -18,10 +18,12 @@ C++11
 - [並べ替え・探索・カウント](./document/06_sorting_searching_and_counting.md)
 - GMRES(k)法による左除算、逆行列
 - コレスキー分解
-- LU分解、行列式
+- [LU分解、行列式](./document/detail/02_lu.md)
 - QR分解
 - [特異値分解（SVD）](./document/04_linear_algebra_samples.md#47-特異値分解svd)
-- 固有値、固有ベクトル
+- [固有値、固有ベクトル](./document/detail/04_eigenvalues.md)
+
+LU分解・固有値分解・特異値分解は、実数に加えて `PythonNumpy::Complex<T>` と `std::complex<T>` の行列にも対応しています（`T` は `float` または `double`）。[複素行列の計算例](./sample/complex_decompositions.cpp)
 
 ## 使い方
 

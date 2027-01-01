@@ -1,16 +1,18 @@
 /**
  * @file base_matrix_singular_value_decomposition.hpp
- * @brief Reduced real SVD for fixed-size dense, diagonal and CSR matrices.
+ * @brief Reduced real and complex SVD for fixed-size dense, diagonal and CSR
+ * matrices.
  *
  * One-sided Jacobi rotations operate on the taller orientation of the input.
  * The solver owns all work arrays. A diagonal input only needs a permutation
- * and signs. No normal equations or dynamically sized workspaces are formed.
+ * and phases. No normal equations or dynamically sized workspaces are formed.
  */
 #ifndef BASE_MATRIX_SINGULAR_VALUE_DECOMPOSITION_HPP_
 #define BASE_MATRIX_SINGULAR_VALUE_DECOMPOSITION_HPP_
 
 #include "base_math.hpp"
 #include "base_matrix_compiled_sparse.hpp"
+#include "base_matrix_complex.hpp"
 #include "base_matrix_diagonal.hpp"
 #include "base_matrix_index_range.hpp"
 #include "base_matrix_matrix.hpp"
@@ -18,6 +20,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <type_traits>
 
@@ -47,7 +50,7 @@ struct DefaultBits
  *
  * Extraction rounds the leading bits. Each correction approximately doubles
  * their number. Full extraction bypasses correction. All callers first scale
- * their arguments into [1, max(2, D)].
+ * their arguments into [1, max(2, 2D)].
  *
  * @tparam W Working precision, float or double.
  * @tparam Bits Repeat count passed directly to sqrt_extraction.
@@ -68,21 +71,41 @@ template <typename W, int Bits> inline W root(W x) {
   return y;
 }
 
-/** @brief Tests the binary32 exponent before converting or using the value. */
-inline bool finite(float x) {
-  return (Base::Math::bitcast_u32(x) & 0x7f800000U) != 0x7f800000U;
-}
-
-/** @brief Tests the binary64 exponent without floating-point arithmetic. */
-inline bool finite(double x) {
-  return (Base::Math::bitcast_u64(x) & 0x7ff0000000000000ULL) !=
-         0x7ff0000000000000ULL;
-}
-
 /** @brief Returns the absolute value of a finite number, including positive
  * zero. */
 template <typename W> inline W magnitude(W x) {
   return x == W(0) ? W(0) : (x < W(0) ? -x : x);
+}
+
+/** @brief Returns the binary32 fraction and its implicit leading bit. */
+inline std::uint32_t significand(float x) {
+  const std::uint32_t bits = Base::Math::bitcast_u32(x);
+  return (bits & 0x007fffffU) | ((bits & 0x7f800000U) ? 0x00800000U : 0U);
+}
+
+/** @brief Returns the binary64 significand, including subnormal values. */
+inline std::uint64_t significand(double x) {
+  const std::uint64_t bits = Base::Math::bitcast_u64(x);
+  return (bits & 0x000fffffffffffffULL) |
+         ((bits & 0x7ff0000000000000ULL) ? 0x0010000000000000ULL : 0ULL);
+}
+
+/**
+ * @brief Updates the common power-of-two spacing of nonzero components.
+ *
+ * For x = m * 2^e, the least set bit of the integer m gives the largest
+ * power of two dividing x, in units of 2^e. The division is exact, even
+ * for subnormal x. Zero places no restriction on the grid.
+ */
+template <class W> inline void update_grid(W x, W &step) {
+  if (x != W(0)) {
+    const auto m = significand(x);
+    const auto bit = m & (~m + 1U);
+    const W spacing = (magnitude(x) / W(m)) * W(bit);
+    if (spacing < step) {
+      step = spacing;
+    }
+  }
 }
 
 /** @brief Accumulates products in row order with Kahan compensation. */
@@ -99,6 +122,104 @@ template <typename W> struct Sum {
       correction = (next - value) - adjusted;
       value = next;
     }
+  }
+};
+
+/**
+ * @brief Real Jacobi operations, retaining signed correlations and scalar sums.
+ *
+ * @tparam W Working precision of one component.
+ * @tparam Bits Number of square root extraction steps.
+ * @tparam IsComplex Select unitary rotations for complex input.
+ */
+template <typename W, int Bits, bool IsComplex> struct Arithmetic {
+  using Scalar = W;
+
+  /** @brief Accumulates an ordinary real dot product in traversal order. */
+  struct Dot {
+    Sum<W> sum;
+    void add(W x, W y) { sum.add(x * y); }
+    W value() const { return sum.value; }
+  };
+
+  static W scale(W x) { return magnitude(x); }
+  static bool nonzero(W x) { return x != W(0); }
+  static bool lost(W x, W y) { return nonzero(x) && !nonzero(y); }
+  static W correlation(W x) { return x; }
+  static W sine(W s, W, W) { return s; }
+  static void square(Sum<W> &sum, W x) { sum.add(x * x); }
+
+  /** @brief Updates the smallest nonzero component for the input grid. */
+  static void minimum(W x, W &bound) {
+    const W a = magnitude(x);
+    if (a > W(0) && a < bound) {
+      bound = a;
+    }
+  }
+};
+
+/**
+ * @brief Complex Jacobi operations in a pair of working-precision components.
+ *
+ * Both input representations use the same arithmetic. Norms and dot products
+ * use bounded components, and only a nonzero correlation needs a phase.
+ */
+template <typename W, int Bits> struct Arithmetic<W, Bits, true> {
+  using Scalar = Complex<W>;
+  using RealOps = Arithmetic<W, Bits, false>;
+
+  /** @brief Compensates the real and imaginary parts of x^H y separately. */
+  struct Dot {
+    Sum<W> re, im;
+    void add(const Scalar &x, const Scalar &y) {
+      re.add(x.real * y.real + x.imag * y.imag);
+      im.add(x.real * y.imag - x.imag * y.real);
+    }
+    Scalar value() const { return Scalar(re.value, im.value); }
+  };
+
+  /** @brief Bounds either component without squaring unscaled input. */
+  static W scale(const Scalar &x) {
+    const W a = magnitude(x.real), b = magnitude(x.imag);
+    return a > b ? a : b;
+  }
+
+  static bool nonzero(const Scalar &x) {
+    return x.real != W(0) || x.imag != W(0);
+  }
+
+  /** @brief Rejects rescaling that erases even one nonzero component. */
+  static bool lost(const Scalar &x, const Scalar &y) {
+    return RealOps::lost(x.real, y.real) || RealOps::lost(x.imag, y.imag);
+  }
+
+  /** @brief Returns the modulus of a normalized complex correlation. */
+  static W correlation(const Scalar &x) {
+    const W a = magnitude(x.real), b = magnitude(x.imag);
+    const W hi = a > b ? a : b;
+    const W lo = a > b ? b : a;
+    if (lo == W(0)) {
+      return hi;
+    }
+    const W ratio = lo / hi;
+    return hi * root<W, Bits>(W(1) + ratio * ratio);
+  }
+
+  /** @brief Transfers the phase of x^H y to the sine of a unitary rotation. */
+  static Scalar sine(W s, const Scalar &dot, W modulus) {
+    return dot * (s / modulus);
+  }
+
+  /** @brief Adds the squared modulus of a bounded component pair. */
+  static void square(Sum<W> &sum, const Scalar &x) {
+    sum.add(x.real * x.real);
+    sum.add(x.imag * x.imag);
+  }
+
+  /** @brief Also preserves tiny imaginary components in the input grid. */
+  static void minimum(const Scalar &x, W &bound) {
+    RealOps::minimum(x.real, bound);
+    RealOps::minimum(x.imag, bound);
   }
 };
 
@@ -120,12 +241,13 @@ template <typename W> struct Sum {
 template <class Derived, typename T, std::size_t M, std::size_t N, bool Vectors,
           std::size_t MaxSweeps, typename W, int Bits>
 class Results {
+  using Real = typename ComplexTraits<T>::Real;
   static_assert(M && N && MaxSweeps,
                 "SVD requires positive dimensions and sweep budget");
   static_assert(
-      (std::is_same<T, float>::value || std::is_same<T, double>::value) &&
+      (std::is_same<Real, float>::value || std::is_same<Real, double>::value) &&
           (std::is_same<W, float>::value || std::is_same<W, double>::value) &&
-          sizeof(W) >= sizeof(T),
+          sizeof(W) >= sizeof(Real),
       "SVD requires float or double without narrowing the workspace");
   static_assert(std::is_same<W, double>::value ? (7 <= Bits && Bits <= 52)
                                                : (4 <= Bits && Bits <= 24),
@@ -166,8 +288,8 @@ protected:
 
   /** @brief Returns one sorted value, or zero for an incomplete factorization.
    */
-  T singular_value(std::size_t j) const {
-    return is_valid() ? static_cast<T>(length_[order_[j]]) : T(0);
+  Real singular_value(std::size_t j) const {
+    return is_valid() ? static_cast<Real>(length_[order_[j]]) : Real(0);
   }
 
 public:
@@ -188,7 +310,7 @@ public:
     if (!is_valid() || length_[order_[0]] == W(0)) {
       return 0;
     }
-    const W threshold = W(D) * std::numeric_limits<T>::epsilon();
+    const W threshold = W(D) * std::numeric_limits<Real>::epsilon();
     std::size_t count = 0;
     IndexRange::apply<K>([&](std::size_t j) {
       count += length_[j] / length_[order_[0]] > threshold;
@@ -204,7 +326,7 @@ public:
     IndexRange::apply<K>([&](std::size_t j) {
       IndexRange::apply<M>([&](std::size_t i) {
         out.data[j][i] =
-            is_valid() ? static_cast<T>(source.left(i, order_[j])) : T(0);
+            is_valid() ? complex_cast<T>(source.left(i, order_[j])) : T(0);
       });
     });
   }
@@ -218,7 +340,7 @@ public:
     return out;
   }
 
-  /** @brief Writes the K by N transposed right factor, or all zeros on failure.
+  /** @brief Writes the K by N adjoint right factor, or all zeros on failure.
    */
   template <bool Enabled = Vectors>
   typename std::enable_if<Enabled && Vectors>::type
@@ -226,13 +348,14 @@ public:
     const Derived &source = static_cast<const Derived &>(*this);
     IndexRange::apply<N>([&](std::size_t i) {
       IndexRange::apply<K>([&](std::size_t j) {
-        out.data[i][j] =
-            is_valid() ? static_cast<T>(source.right(i, order_[j])) : T(0);
+        out.data[i][j] = is_valid() ? ComplexTraits<T>::conj(complex_cast<T>(
+                                          source.right(i, order_[j])))
+                                    : T(0);
       });
     });
   }
 
-  /** @brief Returns the right singular vectors as rows. */
+  /** @brief Returns the conjugated right singular vectors as rows. */
   template <bool Enabled = Vectors>
   typename std::enable_if<Enabled && Vectors, Matrix<T, K, N>>::type
   get_Vt() const {
@@ -241,34 +364,48 @@ public:
     return out;
   }
 
+  /** @brief Writes the conjugate transpose of the right singular vectors. */
+  template <bool Enabled = Vectors>
+  typename std::enable_if<Enabled && Vectors>::type
+  get_Vh(Matrix<T, K, N> &out) const {
+    get_Vt(out);
+  }
+
+  /** @brief Returns V^H, equal to V^T for real data. */
+  template <bool Enabled = Vectors>
+  typename std::enable_if<Enabled && Vectors, Matrix<T, K, N>>::type
+  get_Vh() const {
+    return get_Vt();
+  }
+
   /** @brief Writes the sorted values to a compact diagonal matrix. */
-  void get_S(DiagMatrix<T, K> &out) const {
+  void get_S(DiagMatrix<Real, K> &out) const {
     IndexRange::apply<K>(
         [&](std::size_t j) { out.data[j] = singular_value(j); });
   }
 
   /** @brief Returns the diagonal factor for U * S * Vt. */
-  DiagMatrix<T, K> get_S() const {
-    DiagMatrix<T, K> out;
+  DiagMatrix<Real, K> get_S() const {
+    DiagMatrix<Real, K> out;
     get_S(out);
     return out;
   }
 
   /** @brief Writes the singular values in descending order into a caller-owned
    * column. */
-  void get_singular_values(Matrix<T, K, 1> &out) const {
+  void get_singular_values(Matrix<Real, K, 1> &out) const {
     IndexRange::apply<K>(
         [&](std::size_t j) { out.data[0][j] = singular_value(j); });
   }
 
   /** @brief Writes the sorted spectrum without constructing a matrix. */
-  void get_singular_values(std::array<T, K> &out) const {
+  void get_singular_values(std::array<Real, K> &out) const {
     IndexRange::apply<K>([&](std::size_t j) { out[j] = singular_value(j); });
   }
 
   /** @brief Returns all K singular values, including zeros. */
-  Matrix<T, K, 1> get_singular_values() const {
-    Matrix<T, K, 1> out;
+  Matrix<Real, K, 1> get_singular_values() const {
+    Matrix<Real, K, 1> out;
     get_singular_values(out);
     return out;
   }
@@ -280,7 +417,7 @@ constexpr std::size_t power_of_two(std::size_t extent) {
 }
 
 /**
- * @brief One-sided cyclic Jacobi iteration on B = X W, X = A or transpose(A).
+ * @brief One-sided cyclic Jacobi iteration on B = X W, X = A or A^H.
  *
  * B is overwritten with the normalized columns Q. W accumulates the same
  * rotations only when vectors are requested. For a wide matrix the roles
@@ -303,10 +440,14 @@ class Jacobi
   using BaseType::status_;
   using BaseType::sweeps_;
 
-  using Column = std::array<W, D>;
+  using Real = typename ComplexTraits<T>::Real;
+  using Ops = Arithmetic<W, Bits, Is_Complex_Type<T>::value>;
+  using Scalar = typename Ops::Scalar;
+  using Parts = ComplexTraits<Scalar>;
+  using Column = std::array<Scalar, D>;
   using ColumnTraversal = Columns<Plan, D, K>;
   std::array<Column, K> b_{};
-  std::array<std::array<W, K>, Vectors ? K : 0> w_{};
+  std::array<std::array<Scalar, K>, Vectors ? K : 0> w_{};
   std::array<W, K> scale_{}, norm_{};
   Plan plan_{};
   W largest_ = W(0);
@@ -315,19 +456,19 @@ class Jacobi
   W tolerance_ = W(0);
 
   /** @brief Reads column j of Q for tall inputs and of W for wide inputs. */
-  W left(std::size_t i, std::size_t j) const {
+  Scalar left(std::size_t i, std::size_t j) const {
     return M >= N ? b_[j][i] : w_[j][i];
   }
 
   /** @brief Reads column j of W for tall inputs and of Q for wide inputs. */
-  W right(std::size_t i, std::size_t j) const {
+  Scalar right(std::size_t i, std::size_t j) const {
     return M >= N ? w_[j][i] : b_[j][i];
   }
 
   /**
    * @brief Moves extreme inputs by a common power of two, preserving ratios.
    *
-   * The Frobenius norm is at most D times the largest absolute entry.
+   * The Frobenius norm is at most 2D times the largest component.
    * Small subnormal matrices are scaled up before forming any rotations.
    * @return Factor by which computed lengths must be multiplied.
    */
@@ -344,9 +485,9 @@ class Jacobi
     }
     IndexRange::apply<K>([&](std::size_t j) {
       IndexRange::apply<D>([&](std::size_t i) {
-        const W x = b_[j][i];
+        const Scalar x = b_[j][i];
         b_[j][i] = x / restore;
-        if (x != W(0) && b_[j][i] == W(0)) {
+        if (Ops::lost(x, b_[j][i])) {
           status_ = SVDStatus::RangeLoss;
         }
       });
@@ -370,8 +511,41 @@ class Jacobi
         if (f < smallest_scale) {
           smallest_scale = f;
         }
-        const W step = W(std::numeric_limits<T>::epsilon()) / (W(2) * W(D));
+        // A normalized complex entry has modulus at most sqrt(2).
+        constexpr W divisor = Is_Complex_Type<T>::value ? W(4) : W(2);
+        const W step =
+            W(std::numeric_limits<Real>::epsilon()) / (divisor * W(D));
         bound *= (minimum / f) * step;
+      }
+    }
+  };
+
+  /**
+   * @brief Recomputes a tighter minor bound if the rough product underflows.
+   *
+   * Both components of each column share a binary grid. For complex columns
+   * scaled by the component maximum, the spectral norm is bounded by 2D.
+   * Keep the common grid as a second check for low-rank input.
+   */
+  struct GridBound {
+    const Jacobi &solver;
+    W bound, common, min_step;
+
+    /** @brief Stops scanning when neither grid test can still succeed. */
+    template <class Mask> void column(std::size_t j, const Mask &mask) {
+      const W f = solver.scale_[j];
+      if (f == W(0) || (bound == W(0) && common < min_step)) {
+        return;
+      }
+      W step = (std::numeric_limits<W>::max)();
+      mask.rows([&](std::size_t i) {
+        const Scalar &x = solver.b_[j][i];
+        update_grid(Parts::real(x), step);
+        update_grid(Parts::imag(x), step);
+      });
+      bound *= (step / f) / (W(2) * W(D));
+      if (step < common) {
+        common = step;
       }
     }
   };
@@ -382,7 +556,8 @@ class Jacobi
    * Divide column j by its maximum c_j for the bound only. Its binary
    * grid spacing is at least min_nonzero_j * epsilon(T) / (2 c_j).
    * A nonzero minor of order r is bounded below by a product of r
-   * such spacings. The other r-1 singular values are bounded by D.
+   * such spacings (also for Gaussian integer minors). The other r-1
+   * singular values are bounded by D for real and 2D for complex input.
    * Including all nonzero columns and a safety factor weakens this
    * lower bound. If it underflows, a separate support test is still possible.
    *
@@ -395,6 +570,55 @@ class Jacobi
     null_limit_ = input.bound * (input.smallest_scale / largest);
     const W eps = std::numeric_limits<W>::epsilon();
     support_limit_ = input.smallest * (eps * eps);
+    if (Is_Complex_Type<T>::value && null_limit_ == W(0) &&
+        support_limit_ > W(0)) {
+      constexpr int bits = (std::numeric_limits<W>::digits - 1) / 2;
+      GridBound grid{*this, input.smallest_scale / W(8), largest,
+                     largest / W(1UL << bits)};
+      ColumnTraversal::template apply<true>(grid);
+      null_limit_ = grid.bound < support_limit_ ? grid.bound : support_limit_;
+      if (grid.bound == W(0) && grid.common >= grid.min_step &&
+          exact_rank_one(largest, grid.common)) {
+        null_limit_ = support_limit_;
+      }
+    }
+  }
+
+  /**
+   * @brief Certifies rank one from vanishing two-by-two minors on a coarse
+   * grid.
+   *
+   * Only used when the bound for all columns has underflowed. Dividing by the
+   * common power of two gives integers. With p significand bits, a component
+   * bounded by 2^floor((p-1)/2) keeps both products and their sum exact.
+   * Comparing against a single nonzero pivot suffices to check proportionality
+   * of every column. Skip the test entirely if exact products are unavailable.
+   */
+  bool exact_rank_one(W largest, W step) const {
+    std::size_t p = 0, r = 0;
+    IndexRange::apply<K>([&](std::size_t j) {
+      if (scale_[j] == largest) {
+        p = j;
+      }
+    });
+    IndexRange::apply<D>([&](std::size_t i) {
+      if (Ops::scale(b_[p][i]) == largest) {
+        r = i;
+      }
+    });
+    const Scalar pivot = b_[p][r] / step;
+    bool proportional = true;
+    IndexRange::apply<K>([&](std::size_t j) {
+      if (proportional && p != j && scale_[j] != W(0)) {
+        const Scalar factor = b_[j][r] / step;
+        IndexRange::apply<D>([&](std::size_t i) {
+          const Scalar a = pivot * (b_[j][i] / step);
+          const Scalar b = factor * (b_[p][i] / step);
+          proportional = proportional && !Ops::nonzero(a - b);
+        });
+      }
+    });
+    return proportional;
   }
 
   /**
@@ -410,12 +634,12 @@ class Jacobi
     W f = W(0);
     W minimum = (std::numeric_limits<W>::max)();
     mask.rows([&](std::size_t i) {
-      const W a = magnitude(x[i]);
+      const W a = Ops::scale(x[i]);
       if (a > f) {
         f = a;
       }
-      if (Initial && a > W(0) && a < minimum) {
-        minimum = a;
+      if (Initial) {
+        Ops::minimum(x[i], minimum);
       }
     });
     scale_[j] = f;
@@ -424,10 +648,7 @@ class Jacobi
       return W(0);
     }
     Sum<W> sum;
-    mask.rows([&](std::size_t i) {
-      const W a = x[i] / f;
-      sum.add(a * a);
-    });
+    mask.rows([&](std::size_t i) { Ops::square(sum, x[i] / f); });
     norm_[j] = root<W, Bits>(sum.value);
     length_[j] = f * norm_[j];
     return minimum;
@@ -459,9 +680,9 @@ class Jacobi
   }
 
   /** @brief Applies a rotation to a pair using both original components. */
-  static void rotate(W &x, W &y, W c, W s) {
-    const W old = x;
-    x = c * old - s * y;
+  static void rotate(Scalar &x, Scalar &y, W c, Scalar s) {
+    const Scalar old = x;
+    x = c * old - Parts::conj(s) * y;
     y = s * old + c * y;
   }
 
@@ -487,7 +708,7 @@ class Jacobi
       }
       bool touches = false;
       IndexRange::apply<D>([&](std::size_t i) {
-        touches = touches || (b_[j][i] != W(0) && b_[k][i] != W(0));
+        touches = touches || (Ops::nonzero(b_[j][i]) && Ops::nonzero(b_[k][i]));
       });
       if (touches) {
         order_[count++] = k;
@@ -495,9 +716,9 @@ class Jacobi
     });
     std::size_t rows = 0;
     IndexRange::apply<D>([&](std::size_t i) {
-      bool used = b_[j][i] != W(0);
+      bool used = Ops::nonzero(b_[j][i]);
       IndexRange::apply<K>([&](std::size_t k) {
-        used = used || (k < count && b_[order_[k]][i] != W(0));
+        used = used || (k < count && Ops::nonzero(b_[order_[k]][i]));
       });
       rows += used;
     });
@@ -515,11 +736,12 @@ class Jacobi
           return;
         }
         const std::size_t q = order_[l];
-        Sum<W> sum;
+        typename Ops::Dot sum;
         IndexRange::apply<D>([&](std::size_t i) {
-          sum.add((b_[p][i] / scale_[p]) * (b_[q][i] / scale_[q]));
+          sum.add(b_[p][i] / scale_[p], b_[q][i] / scale_[q]);
         });
-        if (magnitude(sum.value) * W(K) >= norm_[p] * norm_[q]) {
+        if (magnitude(Ops::correlation(sum.value())) * W(K) >=
+            norm_[p] * norm_[q]) {
           independent = false;
         }
       });
@@ -529,14 +751,14 @@ class Jacobi
 
   /** @brief Accumulates the rotation in W for the vector-producing solver. */
   template <class Mask>
-  void accumulate(std::size_t p, std::size_t q, const Mask &mask, W c, W s,
+  void accumulate(std::size_t p, std::size_t q, const Mask &mask, W c, Scalar s,
                   std::true_type) {
     mask.vectors([&](std::size_t i) { rotate(w_[p][i], w_[q][i], c, s); });
   }
 
   /** @brief Eliminates W and all of its updates for a values-only solve. */
   template <class Mask>
-  void accumulate(std::size_t, std::size_t, const Mask &, W, W,
+  void accumulate(std::size_t, std::size_t, const Mask &, W, Scalar,
                   std::false_type) {}
 
   /**
@@ -561,9 +783,10 @@ class Jacobi
       }
       Column &x = solver.b_[p], &y = solver.b_[q];
       const W fx = solver.scale_[p], fy = solver.scale_[q];
-      Sum<W> sum;
-      mask.dot([&](std::size_t i) { sum.add((x[i] / fx) * (y[i] / fy)); });
-      const W rho = sum.value / (solver.norm_[p] * solver.norm_[q]);
+      typename Ops::Dot sum;
+      mask.dot([&](std::size_t i) { sum.add(x[i] / fx, y[i] / fy); });
+      const Scalar dot = sum.value() / (solver.norm_[p] * solver.norm_[q]);
+      const W rho = Ops::correlation(dot);
       if (magnitude(rho) <= solver.tolerance_) {
         return;
       }
@@ -581,8 +804,8 @@ class Jacobi
       }
       const W t = tangent(a, b, rho);
       const W c = W(1) / root<W, Bits>(W(1) + t * t);
-      const W s = t * c;
-      if (s == W(0)) {
+      const Scalar s = Ops::sine(t * c, dot, rho);
+      if (!Ops::nonzero(s)) {
         solver.status_ = SVDStatus::RangeLoss;
         return;
       }
@@ -592,7 +815,7 @@ class Jacobi
         x[i] *= c;
       });
       mask.right([&](std::size_t i) {
-        x[i] = -s * y[i];
+        x[i] = -Parts::conj(s) * y[i];
         y[i] *= c;
       });
       solver.accumulate(p, q, mask, c, s,
@@ -645,9 +868,10 @@ class Jacobi
     IndexRange::apply<2>([&](std::size_t) {
       IndexRange::apply_span<K>(0, count, [&](std::size_t k) {
         const Column &q = b_[order_[k]];
-        Sum<W> dot;
-        IndexRange::apply<D>([&](std::size_t i) { dot.add(x[i] * q[i]); });
-        IndexRange::apply<D>([&](std::size_t i) { x[i] -= dot.value * q[i]; });
+        typename Ops::Dot dot;
+        IndexRange::apply<D>([&](std::size_t i) { dot.add(q[i], x[i]); });
+        const Scalar projection = dot.value();
+        IndexRange::apply<D>([&](std::size_t i) { x[i] -= projection * q[i]; });
       });
     });
     const Traversal::FullMask<D, K> full{};
@@ -667,10 +891,8 @@ class Jacobi
     std::size_t row = 0;
     IndexRange::apply<D>([&](std::size_t i) {
       Sum<W> sum;
-      IndexRange::apply_span<K>(0, count, [&](std::size_t k) {
-        const W q = b_[order_[k]][i];
-        sum.add(q * q);
-      });
+      IndexRange::apply_span<K>(
+          0, count, [&](std::size_t k) { Ops::square(sum, b_[order_[k]][i]); });
       const W score = W(1) - sum.value;
       if (score > best) {
         best = score;
@@ -737,7 +959,7 @@ class Jacobi
   /** @brief Restores input units and checks the range before conversion to T.
    */
   void restore_lengths(W restore) {
-    const W limit = W((std::numeric_limits<T>::max)());
+    const W limit = W((std::numeric_limits<Real>::max)());
     IndexRange::apply<K>([&](std::size_t j) {
       const W scaled = length_[j];
       if (restore > W(1) && scaled > limit / restore) {
@@ -745,7 +967,8 @@ class Jacobi
         return;
       }
       const W value = scaled * restore;
-      if (value > limit || (scaled != W(0) && static_cast<T>(value) == T(0))) {
+      if (value > limit ||
+          (scaled != W(0) && static_cast<Real>(value) == Real(0))) {
         status_ = SVDStatus::RangeLoss;
         return;
       }
@@ -770,12 +993,13 @@ protected:
   /** @brief Checks a stored input and copies it directly to the taller
    * orientation. */
   void load(std::size_t i, std::size_t j, T value) {
-    if (!finite(value)) {
+    if (!finite_scalar(value)) {
       status_ = SVDStatus::NonFiniteInput;
       return;
     }
-    b_[M >= N ? j : i][M >= N ? i : j] = W(value);
-    const W a = magnitude(W(value));
+    const Scalar x = complex_cast<Scalar>(value);
+    b_[M >= N ? j : i][M >= N ? i : j] = M >= N ? x : Parts::conj(x);
+    const W a = Ops::scale(x);
     if (a > largest_) {
       largest_ = a;
     }
@@ -825,7 +1049,7 @@ protected:
 /**
  * @brief Reduced SVD of a fixed M by N dense matrix.
  *
- * @tparam T Input and result type, float or double.
+ * @tparam T Real or complex input with float or double components.
  * @tparam M Number of rows.
  * @tparam N Number of columns.
  * @tparam ComputeVectors Store U and Vt in addition to the singular values.
@@ -892,14 +1116,14 @@ public:
 };
 
 /**
- * @brief Direct diagonal SVD using absolute values and signed permutations.
+ * @brief Direct diagonal SVD using absolute values and phased permutations.
  *
  * @tparam T Input and output type.
  * @tparam M Order of the diagonal matrix.
- * @tparam ComputeVectors Retain the diagonal signs for U.
+ * @tparam ComputeVectors Retain the diagonal signs or unit phases for U.
  * @tparam MaxSweeps Common solver setting. This path needs no sweeps.
  * @tparam WorkT Precision of the stored lengths.
- * @tparam Bits Common solver setting. This path needs no square roots.
+ * @tparam Bits Extraction count for the moduli of complex entries.
  */
 template <typename T, std::size_t M, bool ComputeVectors = true,
           std::size_t MaxSweeps = 32, typename WorkT = double,
@@ -910,12 +1134,60 @@ class DiagonalSVD
           ComputeVectors, MaxSweeps, WorkT, Bits> {
   friend class SVDDetail::Results<DiagonalSVD, T, M, M, ComputeVectors,
                                   MaxSweeps, WorkT, Bits>;
-  std::array<bool, ComputeVectors ? M : 0> negative_{};
+  using IsComplex = Is_Complex_Type<T>;
+  using Phase = typename std::conditional<IsComplex::value, T, bool>::type;
+  std::array<Phase, ComputeVectors ? M : 0> phase_{};
 
-  /** @brief Reads a signed coordinate vector, choosing positive sign for zero.
+  /** @brief Stores only a sign bit for a real diagonal entry. */
+  void assign(T x, std::size_t j, std::false_type) {
+    if (ComputeVectors) {
+      phase_[j] = x < T(0);
+    }
+    this->length_[j] = SVDDetail::magnitude(x);
+  }
+
+  /**
+   * @brief Splits a complex diagonal entry into modulus and unit phase.
+   *
+   * Divide by the largest component first so subnormal entries retain their
+   * direction. Check the output range before restoring the input scale.
    */
+  void assign(T x, std::size_t j, std::true_type) {
+    using Real = typename ComplexTraits<T>::Real;
+    using Ops = SVDDetail::Arithmetic<WorkT, Bits, true>;
+    const auto value = complex_cast<Complex<WorkT>>(x);
+    const WorkT f = Ops::scale(value);
+    if (f == WorkT(0)) {
+      this->length_[j] = WorkT(0);
+      if (ComputeVectors) {
+        phase_[j] = T(1);
+      }
+      return;
+    }
+    const auto unit = value / f;
+    const WorkT norm = SVDDetail::root<WorkT, Bits>(unit.real * unit.real +
+                                                    unit.imag * unit.imag);
+    if (f > WorkT((std::numeric_limits<Real>::max)()) / norm) {
+      this->status_ = SVDStatus::RangeLoss;
+      return;
+    }
+    this->length_[j] = f * norm;
+    if (ComputeVectors) {
+      phase_[j] = complex_cast<T>(unit / norm);
+    }
+  }
+
+  /** @brief Restores the sign of a real coordinate vector. */
+  T phase(std::size_t j, std::false_type) const {
+    return phase_[j] ? T(-1) : T(1);
+  }
+
+  /** @brief Restores the unit phase of a complex coordinate vector. */
+  T phase(std::size_t j, std::true_type) const { return phase_[j]; }
+
+  /** @brief Reads a phased coordinate vector, taking phase one for zero. */
   T left(std::size_t i, std::size_t j) const {
-    return i == j ? (negative_[j] ? T(-1) : T(1)) : T(0);
+    return i == j ? phase(j, IsComplex{}) : T(0);
   }
 
   /** @brief Reads the corresponding unsigned coordinate vector. */
@@ -928,14 +1200,11 @@ public:
     this->reset();
     IndexRange::apply<M>([&](std::size_t j) {
       const T x = a.data[j];
-      if (!SVDDetail::finite(x)) {
+      if (!finite_scalar(x)) {
         this->status_ = SVDStatus::NonFiniteInput;
         return;
       }
-      if (ComputeVectors) {
-        negative_[j] = x < T(0);
-      }
-      this->length_[j] = SVDDetail::magnitude(x);
+      assign(x, j, IsComplex{});
     });
     if (this->status_ == SVDStatus::NotComputed) {
       this->sort_columns();

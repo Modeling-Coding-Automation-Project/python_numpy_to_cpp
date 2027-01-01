@@ -15,6 +15,7 @@
 #include "base_matrix_macros.hpp"
 
 #include "base_math.hpp"
+#include "base_matrix_complex.hpp"
 #include "base_matrix_diagonal.hpp"
 #include "base_matrix_index_range.hpp"
 #include "base_matrix_matrix.hpp"
@@ -25,6 +26,7 @@
 #include <array>
 #include <cstddef>
 #include <initializer_list>
+#include <limits>
 #include <type_traits>
 
 namespace Base {
@@ -40,6 +42,150 @@ static_assert(static_cast<float>(RECIPROCAL_MIN_LU_DECOMPOSITION) > 0.0f &&
                       0.0f,
               "The LU reciprocal threshold must have a positive, "
               "representable float reciprocal.");
+
+namespace LUDetail {
+
+/**
+ * @brief Keeps real pivot scores, comparisons and division in the input type.
+ * @tparam T Scalar stored in the factors.
+ */
+template <typename T, bool ComplexInput = Is_Complex_Type<T>::value>
+struct Scalar {
+  using Real = T;
+  using Magnitude = T;
+
+  /** @brief Real LU retains its finite-input precondition. */
+  static bool valid(T) { return true; }
+  /** @brief Returns the absolute value used by real pivot selection. */
+  static T magnitude(T x) { return Base::Math::abs(x); }
+  /** @brief Divides directly when a cached reciprocal cannot be used. */
+  static T divide(T x, T pivot) { return x / pivot; }
+  /** @brief Checks the zero sentinel for an unavailable reciprocal. */
+  static bool zero(T x) { return x == T(0); }
+  /** @brief Tests the reciprocal cutoff independently of division_min. */
+  static T inverse(T pivot) {
+    return magnitude(pivot) >= T(RECIPROCAL_MIN_LU_DECOMPOSITION) ? T(1) / pivot
+                                                                  : T(0);
+  }
+};
+
+/**
+ * @brief Compares Euclidean moduli and divides by accepted complex pivots.
+ *
+ * The pivot phase stays in U. Neither the trailing update nor the triangular
+ * solves conjugate a factor. Only the division by the complex pivot needs its
+ * conjugate, evaluated with a component ratio to avoid squaring the pivot.
+ * @tparam T Either complex representation supported by ComplexTraits.
+ */
+template <typename T> struct Scalar<T, true> {
+  using Parts = ComplexTraits<T>;
+  using Real = typename Parts::Real;
+
+  /** @brief Rejects infinities and NaNs in either component before division. */
+  static bool valid(const T &x) { return finite_scalar(x); }
+
+  /** @brief Tests both components exactly, including signed zeros. */
+  static bool zero(const T &x) {
+    return Parts::real(x) == Real(0) && Parts::imag(x) == Real(0);
+  }
+
+  /**
+   * @brief Divides by a nonzero pivot using its larger signed component.
+   *
+   * The ratio has modulus at most one. For a tiny numerator, dividing by
+   * the pivot first preserves a representable ratio of two subnormals.
+   */
+  static T divide(const T &x, const T &pivot) {
+    const Real c = Parts::real(pivot), d = Parts::imag(pivot);
+    const bool swap = Base::Math::abs(d) > Base::Math::abs(c);
+    const Real h = swap ? d : c;
+    const Real r = (swap ? c : d) / h;
+    const Real w = Real(1) / (Real(1) + r * r);
+    const auto scaled = [=](Real a) {
+      return Base::Math::abs(a) < (std::numeric_limits<Real>::min)() * Real(2)
+                 ? (a / h) * w
+                 : (a * w) / h;
+    };
+    const Real a = scaled(Parts::real(x)), b = scaled(Parts::imag(x));
+    return swap ? T(b + a * r, b * r - a) : T(a + b * r, b - a * r);
+  }
+
+  /**
+   * @brief Stores the absolute components in descending order for pivoting.
+   *
+   * Ordinary comparisons need only sums of squares. Outside a safe range
+   * for binary32 and binary64, both operands share the same divisor before
+   * squaring. A scalar threshold follows the same comparison path.
+   */
+  struct Magnitude {
+    Real high, low;
+
+    /** @brief Orders the two nonnegative components for cheap comparisons. */
+    Magnitude(Real x = Real(0), Real y = Real(0))
+        : high(x > y ? x : y), low(x > y ? y : x) {}
+
+    /** @brief Keeps the first row when the two moduli are equal. */
+    bool operator>(const Magnitude &other) const {
+      if (high == other.high) {
+        return low > other.low;
+      }
+      if ((high > other.high && low >= other.low) ||
+          (high < other.high && low <= other.low)) {
+        return high > other.high;
+      }
+      const Real h = high > other.high ? high : other.high;
+      if (h < Real(1e-18) || h > Real(1e18)) {
+        const Real a = high / h, b = low / h;
+        const Real c = other.high / h, d = other.low / h;
+        return a * a + b * b > c * c + d * d;
+      }
+      return high * high + low * low >
+             other.high * other.high + other.low * other.low;
+    }
+
+    /** @brief Tests a real pivot threshold without discarding the phase. */
+    bool operator<(Real threshold) const {
+      return threshold > (std::numeric_limits<Real>::max)() ||
+             Magnitude(threshold) > *this;
+    }
+
+    /** @brief Computes a row-relative score using |z / s| = |z| / |s|. */
+    Magnitude operator/(const Magnitude &scale) const {
+      if (high == scale.high && low == scale.low) {
+        return Magnitude(Real(1));
+      }
+      return magnitude(divide(T(high, low), T(scale.high, scale.low)));
+    }
+  };
+
+  /** @brief Extracts absolute components without assuming a storage layout. */
+  static Magnitude magnitude(const T &x) {
+    return Magnitude(Base::Math::abs(Parts::real(x)),
+                     Base::Math::abs(Parts::imag(x)));
+  }
+
+  /** @brief Bypasses reciprocals with an overflowing or subnormal component. */
+  static T inverse(const T &pivot) {
+    const Magnitude m = magnitude(pivot);
+    if (m < Real(RECIPROCAL_MIN_LU_DECOMPOSITION) ||
+        m.high > Real(0.5) / (std::numeric_limits<Real>::min)()) {
+      return T(0);
+    }
+    const Real c = Parts::real(pivot), d = Parts::imag(pivot);
+    const bool swap = Base::Math::abs(d) > Base::Math::abs(c);
+    const Real h = swap ? d : c;
+    const Real r = (swap ? c : d) / h;
+    const Real v = Real(1) / (h + r * (swap ? c : d));
+    const Real u = v * r;
+    if (m.low != Real(0) &&
+        Base::Math::abs(u) < (std::numeric_limits<Real>::min)()) {
+      return T(0);
+    }
+    return swap ? T(u, -v) : T(v, -u);
+  }
+};
+
+} // namespace LUDetail
 
 namespace LUExtraction {
 
@@ -158,6 +304,18 @@ void visit_row(const CompiledSparseMatrix<T, M, M, I, R> &A, std::size_t i,
 
 namespace LURefinement {
 
+/**
+ * @brief Widens both components when a real residual precision is requested.
+ *
+ * An explicitly complex accumulator selects its own precision and storage.
+ * Real systems retain their original accumulator and arithmetic order.
+ */
+template <typename T, typename ResidualT>
+using Accumulator =
+    typename std::conditional<Is_Complex_Type<T>::value &&
+                                  !Is_Complex_Type<ResidualT>::value,
+                              Complex<ResidualT>, ResidualT>::type;
+
 // The traversal policy controls row operations independently of the pass count.
 #ifdef BASE_MATRIX_USE_FOR_LOOP_OPERATION_
 using DefaultRange = SparseLUDetail::Traversal<true>;
@@ -182,20 +340,21 @@ template <class F> void repeat(std::size_t corrections, const F &pass) {
 template <typename ResidualT, class Range, typename T, std::size_t M>
 T residual(const Matrix<T, M, M> &A, std::size_t i, T rhs,
            const Vector<T, M> &x) {
-  ResidualT value = static_cast<ResidualT>(rhs);
+  using W = Accumulator<T, ResidualT>;
+  W value = complex_cast<W>(rhs);
   Range::template each<M>([&](std::size_t j) {
-    value -= static_cast<ResidualT>(A(i, j)) * static_cast<ResidualT>(x[j]);
+    value -= complex_cast<W>(A(i, j)) * complex_cast<W>(x[j]);
   });
-  return static_cast<T>(value);
+  return complex_cast<T>(value);
 }
 
 /** @brief Uses the original diagonal directly without a dense conversion. */
 template <typename ResidualT, class Range, typename T, std::size_t M>
 T residual(const DiagMatrix<T, M> &A, std::size_t i, T rhs,
            const Vector<T, M> &x) {
-  return static_cast<T>(static_cast<ResidualT>(rhs) -
-                        static_cast<ResidualT>(A[i]) *
-                            static_cast<ResidualT>(x[i]));
+  using W = Accumulator<T, ResidualT>;
+  return complex_cast<T>(complex_cast<W>(rhs) -
+                         complex_cast<W>(A[i]) * complex_cast<W>(x[i]));
 }
 
 /** @brief Preserves column order and the last value of repeated CSR slots. */
@@ -206,11 +365,12 @@ T residual(const CompiledSparseMatrix<T, M, M, I, R> &A, std::size_t i, T rhs,
   std::array<T, M> row{};
   SparseLUDetail::visit_row<Range>(
       A, i, [&](std::size_t j, T value) { row[j] = value; });
-  ResidualT value = static_cast<ResidualT>(rhs);
+  using W = Accumulator<T, ResidualT>;
+  W value = complex_cast<W>(rhs);
   Range::template each<M>([&](std::size_t j) {
-    value -= static_cast<ResidualT>(row[j]) * static_cast<ResidualT>(x[j]);
+    value -= complex_cast<W>(row[j]) * complex_cast<W>(x[j]);
   });
-  return static_cast<T>(value);
+  return complex_cast<T>(value);
 }
 
 /** @brief Each pass solves the new residual with the same LU factors. */
@@ -243,13 +403,17 @@ void apply(const Solver &lu, const Input &A, const Vector<T, M> &b,
  * A pivot below division_min invalidates the factorization, and solve_rhs()
  * returns a zero vector for invalid factors.
  *
- * @tparam T The real scalar type of the matrix elements and stored factors.
+ * @tparam T The real or complex scalar type of the matrix and stored factors.
  * @tparam M The number of rows and columns in the square matrix.
  * @tparam CACHE_INVERSE Whether to retain usable U-diagonal reciprocals for
  * repeated solves; very small pivots continue to use direct division.
  */
 template <typename T, std::size_t M, bool CACHE_INVERSE = false>
 class LUDecomposition {
+  using Scalar = LUDetail::Scalar<T>;
+  using Real = typename Scalar::Real;
+  using Magnitude = typename Scalar::Magnitude;
+
   // Reusing each length across columns needs only M fixed specializations.
   // Conventional-template mode keeps them even for large matrices.
   using Extraction =
@@ -261,7 +425,7 @@ public:
    * @brief Initializes the default threshold with no valid factorization.
    */
   LUDecomposition()
-      : division_min(static_cast<T>(DEFAULT_DIVISION_MIN_LU_DECOMPOSITION)),
+      : division_min(static_cast<Real>(DEFAULT_DIVISION_MIN_LU_DECOMPOSITION)),
         factor_valid_(false), singular_(false), threshold_adjusted_(false),
         odd_permutation_(false) {}
 
@@ -279,18 +443,13 @@ public:
     for (std::size_t i = 0; i < M; ++i) {
       this->pivot_index_[i] = i;
       this->LU_(i, i) = matrix[i];
-      T magnitude = Base::Math::abs(matrix[i]);
-      if (magnitude < this->division_min) {
+      if (!Scalar::valid(matrix[i])) {
+        this->factor_valid_ = false;
+      } else if (Scalar::magnitude(matrix[i]) < this->division_min) {
         this->factor_valid_ = false;
         this->singular_ = true;
-      }
-      if (CACHE_INVERSE) {
-        bool reciprocal_is_safe =
-            magnitude >= this->division_min &&
-            magnitude >= static_cast<T>(RECIPROCAL_MIN_LU_DECOMPOSITION);
-        this->inverse_diagonal_[i] = reciprocal_is_safe
-                                         ? static_cast<T>(1) / matrix[i]
-                                         : static_cast<T>(0);
+      } else if (CACHE_INVERSE) {
+        this->inverse_diagonal_[i] = Scalar::inverse(matrix[i]);
       }
     }
   }
@@ -452,10 +611,10 @@ public:
         }
         // Successful factorization guarantees a nonzero diagonal. Reapplying
         // a user-modified threshold here would change the stored factorization.
-        if (CACHE_INVERSE && this->inverse_diagonal_[i] != static_cast<T>(0)) {
+        if (CACHE_INVERSE && !Scalar::zero(this->inverse_diagonal_[i])) {
           result[i] = value * this->inverse_diagonal_[i];
         } else {
-          result[i] = value / this->LU_(i, i);
+          result[i] = Scalar::divide(value, this->LU_(i, i));
         }
       }
     }
@@ -524,7 +683,7 @@ public:
   }
 
 public:
-  T division_min;
+  Real division_min;
 
 protected:
   Matrix<T, M, M> LU_;
@@ -547,23 +706,34 @@ protected:
    * @param A The finite square matrix copied into compact factor storage.
    */
   template <bool SCALED> inline void _decompose(const Matrix<T, M, M> &A) {
-    this->LU_ = A;
-    this->threshold_adjusted_ = !(this->division_min > static_cast<T>(0));
+    if (!Is_Complex_Type<T>::value) {
+      this->LU_ = A;
+    }
+    this->threshold_adjusted_ = !(this->division_min > Real(0));
     if (this->threshold_adjusted_) {
       this->division_min =
-          static_cast<T>(DEFAULT_DIVISION_MIN_LU_DECOMPOSITION);
+          static_cast<Real>(DEFAULT_DIVISION_MIN_LU_DECOMPOSITION);
     }
     this->factor_valid_ = true;
     this->singular_ = false;
     this->odd_permutation_ = false;
-    std::array<T, SCALED ? M : 0> row_scale{};
+    std::array<Magnitude, SCALED ? M : 0> row_scale{};
     for (std::size_t i = 0; i < M; ++i) {
       this->pivot_index_[i] = i;
-      if (SCALED) {
+      if (SCALED || Is_Complex_Type<T>::value) {
         for (std::size_t j = 0; j < M; ++j) {
-          T value = Base::Math::abs(A(i, j));
-          if (value > row_scale[i]) {
-            row_scale[i] = value;
+          if (!Scalar::valid(A(i, j))) {
+            this->factor_valid_ = false;
+            return;
+          }
+          if (Is_Complex_Type<T>::value) {
+            this->LU_(i, j) = A(i, j);
+          }
+          if (SCALED) {
+            const Magnitude value = Scalar::magnitude(A(i, j));
+            if (value > row_scale[i]) {
+              row_scale[i] = value;
+            }
           }
         }
       }
@@ -572,21 +742,24 @@ protected:
     for (std::size_t k = 0; k < M; ++k) {
       if (this->factor_valid_) {
         std::size_t pivot = k;
-        T best = static_cast<T>(-1);
+        Magnitude best{};
         for (std::size_t i = k; i < M; ++i) {
-          T candidate = Base::Math::abs(this->LU_(i, k));
+          if (!Scalar::valid(this->LU_(i, k))) {
+            this->factor_valid_ = false;
+            return;
+          }
+          Magnitude candidate = Scalar::magnitude(this->LU_(i, k));
           if (SCALED) {
             // A zero row has comparison score zero, without division.
-            candidate = row_scale[i] > static_cast<T>(0)
-                            ? candidate / row_scale[i]
-                            : static_cast<T>(0);
+            candidate = row_scale[i] > Magnitude{} ? candidate / row_scale[i]
+                                                   : Magnitude{};
           }
           if (candidate > best) {
             best = candidate;
             pivot = i;
           }
         }
-        if (Base::Math::abs(this->LU_(pivot, k)) < this->division_min) {
+        if (Scalar::magnitude(this->LU_(pivot, k)) < this->division_min) {
           this->factor_valid_ = false;
           this->singular_ = true;
         } else {
@@ -604,10 +777,8 @@ protected:
           }
           // Small pivots can have finite ratios although their reciprocal
           // would overflow. Below the configured limit, divide directly.
-          bool use_reciprocal = Base::Math::abs(this->LU_(k, k)) >=
-                                static_cast<T>(RECIPROCAL_MIN_LU_DECOMPOSITION);
-          T inverse_pivot = use_reciprocal ? static_cast<T>(1) / this->LU_(k, k)
-                                           : static_cast<T>(0);
+          const T inverse_pivot = Scalar::inverse(this->LU_(k, k));
+          const bool use_reciprocal = !Scalar::zero(inverse_pivot);
           if (CACHE_INVERSE) {
             this->inverse_diagonal_[k] = inverse_pivot;
           }
@@ -615,12 +786,21 @@ protected:
             if (use_reciprocal) {
               this->LU_(i, k) *= inverse_pivot;
             } else {
-              this->LU_(i, k) /= this->LU_(k, k);
+              this->LU_(i, k) =
+                  Scalar::divide(this->LU_(i, k), this->LU_(k, k));
+            }
+            if (!Scalar::valid(this->LU_(i, k))) {
+              this->factor_valid_ = false;
+              return;
             }
           }
           // Column-major trailing update: the inner index is contiguous.
           for (std::size_t j = k + 1; j < M; ++j) {
             T upper = this->LU_(k, j);
+            if (!Scalar::valid(upper)) {
+              this->factor_valid_ = false;
+              return;
+            }
             for (std::size_t i = k + 1; i < M; ++i) {
               this->LU_(i, j) -= this->LU_(i, k) * upper;
             }
@@ -843,7 +1023,7 @@ template <typename T> struct Triangles<T, 0> {
 } // namespace SparseLUDetail
 
 /**
- * @brief Partial-pivoted LU for a square, real CompiledSparseMatrix.
+ * @brief Partial-pivoted LU for a real or complex square CompiledSparseMatrix.
  *
  * The two triangular CSR factors together store all entries of the working
  * matrix. L's unit diagonal is never exchanged. The input pattern is used to
@@ -863,6 +1043,9 @@ template <typename T, std::size_t M, class I, class R, bool CACHE_INVERSE,
 class CompiledSparseLU<CompiledSparseMatrix<T, M, M, I, R>, CACHE_INVERSE,
                        Mode> {
   using Triangles = SparseLUDetail::Triangles<T, M>;
+  using Scalar = LUDetail::Scalar<T>;
+  using Real = typename Scalar::Real;
+  using Magnitude = typename Scalar::Magnitude;
 
 public:
   /* Type */
@@ -887,7 +1070,7 @@ private:
   template <std::size_t Mask>
   using Selected = typename SparseLUDetail::Indices<Mask>::type;
   template <std::size_t... J> using Pack = SparseLUDetail::IndexPack<J...>;
-  template <bool Scaled> using Scales = std::array<T, Scaled ? M : 0>;
+  template <bool Scaled> using Scales = std::array<Magnitude, Scaled ? M : 0>;
 
 public:
   /* Constructor */
@@ -969,7 +1152,7 @@ public:
     this->_reset(false);
     Range::template each<M>([&](std::size_t i) {
       Range::template each<M>(
-          [&](std::size_t j) { this->_entry(i, j) = A(i, j); });
+          [&](std::size_t j) { this->_store(i, j, A(i, j)); });
     });
     Scales<false> scales{};
     this->_runtime<false>(scales);
@@ -980,10 +1163,12 @@ public:
     this->_reset(false);
     Range::template each<M>([&](std::size_t i) {
       this->U_.values[UP::list[i]] = A[i];
-      if (Base::Math::abs(A[i]) < this->division_min) {
+      if (!Scalar::valid(A[i])) {
+        this->factor_valid_ = false;
+      } else if (Scalar::magnitude(A[i]) < this->division_min) {
         this->_reject();
       } else if (CACHE_INVERSE) {
-        this->inverse_diagonal_[i] = _inverse(A[i]);
+        this->inverse_diagonal_[i] = Scalar::inverse(A[i]);
       }
     });
   }
@@ -1054,7 +1239,7 @@ public:
   }
 
   /** @brief Absolute pivot acceptance threshold, applied at factorization. */
-  T division_min = static_cast<T>(DEFAULT_DIVISION_MIN_LU_DECOMPOSITION);
+  Real division_min = static_cast<Real>(DEFAULT_DIVISION_MIN_LU_DECOMPOSITION);
 
 private:
   LType L_;
@@ -1073,13 +1258,34 @@ private:
                  : this->U_.values[UP::list[i] + (j - i)];
   }
 
+  /** @brief Checks inputs and factors outside the trailing products. */
+  bool _check_factor(const T &value) {
+    if (!Scalar::valid(value)) {
+      this->factor_valid_ = false;
+      return false;
+    }
+    return true;
+  }
+
+  /** @brief Rejects non-finite complex input, including non-pivot entries. */
+  void _store(std::size_t i, std::size_t j, const T &value) {
+    if (this->_check_factor(value)) {
+      this->_entry(i, j) = value;
+    }
+  }
+
+  /** @brief Rejects an out-of-range result before using it as a pivot. */
+  Magnitude _candidate(const T &value) {
+    return this->_check_factor(value) ? Scalar::magnitude(value) : Magnitude{};
+  }
+
   /** @brief Clears every possible fill position before reusing the solver. */
   void _reset(bool sparse) {
     this->sparse_input_ = sparse;
-    this->threshold_adjusted_ = !(this->division_min > T(0));
+    this->threshold_adjusted_ = !(this->division_min > Real(0));
     if (this->threshold_adjusted_) {
       this->division_min =
-          static_cast<T>(DEFAULT_DIVISION_MIN_LU_DECOMPOSITION);
+          static_cast<Real>(DEFAULT_DIVISION_MIN_LU_DECOMPOSITION);
     }
     this->factor_valid_ = true;
     this->singular_ = false;
@@ -1096,13 +1302,6 @@ private:
   void _reject() {
     this->singular_ = true;
     this->factor_valid_ = false;
-  }
-
-  /** @brief Returns zero to request direct division for a tiny pivot. */
-  static T _inverse(T pivot) {
-    return Base::Math::abs(pivot) >= T(RECIPROCAL_MIN_LU_DECOMPOSITION)
-               ? T(1) / pivot
-               : T(0);
   }
 
   /** @brief Detects a previous factor passed back as a triangular input. */
@@ -1130,7 +1329,7 @@ private:
   template <bool Scaled> void _scale(std::size_t i, Scales<Scaled> &scales) {
     if (Scaled) {
       Range::template each<M>([&](std::size_t j) {
-        const T value = Base::Math::abs(this->_entry(i, j));
+        const Magnitude value = Scalar::magnitude(this->_entry(i, j));
         if (value > scales[i]) {
           scales[i] = value;
         }
@@ -1143,16 +1342,18 @@ private:
   void _load(const Input &A, Scales<Scaled> &scales, std::false_type) {
     Range::template each<M>([&](std::size_t i) {
       SparseLUDetail::visit_row<Range>(
-          A, i, [&](std::size_t j, T v) { this->_entry(i, j) = v; });
+          A, i, [&](std::size_t j, T v) { this->_store(i, j, v); });
       this->_scale<Scaled>(i, scales);
     });
   }
 
   /** @brief Scores one candidate, retaining the first row on ties. */
   template <bool Scaled>
-  static T _score(T magnitude, std::size_t i, const Scales<Scaled> &scales) {
-    return Scaled ? (scales[i] > T(0) ? magnitude / scales[i] : T(0))
-                  : magnitude;
+  static Magnitude _score(Magnitude magnitude, std::size_t i,
+                          const Scales<Scaled> &scales) {
+    return Scaled
+               ? (scales[i] > Magnitude{} ? magnitude / scales[i] : Magnitude{})
+               : magnitude;
   }
 
   /** @brief Moves all row metadata once for an accepted exchange. */
@@ -1187,10 +1388,14 @@ private:
     auto &l = this->L_.values;
     auto &u = this->U_.values;
     T &multiplier = l[LP::list[i] + k];
-    if (mode != SparseLUMode::Loop && multiplier == T(0)) {
+    if (mode != SparseLUMode::Loop && Scalar::zero(multiplier)) {
       return;
     }
-    multiplier = inverse == T(0) ? multiplier / pivot : multiplier * inverse;
+    multiplier = Scalar::zero(inverse) ? Scalar::divide(multiplier, pivot)
+                                       : multiplier * inverse;
+    if (!this->_check_factor(multiplier)) {
+      return;
+    }
     const T factor = multiplier;
     Range::template span<M>(k + 1, i - k - 1, [&](std::size_t j) {
       l[LP::list[i] + j] -= factor * u[UP::list[k] + (j - k)];
@@ -1208,17 +1413,21 @@ private:
         return;
       }
       std::size_t p = k;
-      T magnitude = Base::Math::abs(this->U_.values[UP::list[k]]);
-      T best = _score<Scaled>(magnitude, k, scales);
+      Magnitude magnitude = this->_candidate(this->U_.values[UP::list[k]]);
+      Magnitude best = _score<Scaled>(magnitude, k, scales);
       Range::template span<M>(k + 1, M - k - 1, [&](std::size_t i) {
-        const T value = Base::Math::abs(this->L_.values[LP::list[i] + k]);
-        const T score = _score<Scaled>(value, i, scales);
+        const Magnitude value =
+            this->_candidate(this->L_.values[LP::list[i] + k]);
+        const Magnitude score = _score<Scaled>(value, i, scales);
         if (score > best) {
           p = i;
           best = score;
           magnitude = value;
         }
       });
+      if (!this->factor_valid_) {
+        return;
+      }
       if (magnitude < this->division_min) {
         this->_reject();
         return;
@@ -1227,8 +1436,16 @@ private:
         this->_swap_rows(k, p);
         this->_exchange<Scaled>(k, p, scales);
       }
+      if (Is_Complex_Type<T>::value) {
+        Range::template span<M>(1, M - k - 1, [&](std::size_t j) {
+          this->_check_factor(this->U_.values[UP::list[k] + j]);
+        });
+        if (!this->factor_valid_) {
+          return;
+        }
+      }
       const T pivot = this->U_.values[UP::list[k]];
-      const T inverse = _inverse(pivot);
+      const T inverse = Scalar::inverse(pivot);
       if (CACHE_INVERSE) {
         this->inverse_diagonal_[k] = inverse;
       }
@@ -1251,7 +1468,7 @@ private:
   void _copy_row(const Input &A, Pack<J...>) {
     constexpr std::size_t first = R::list[Row];
     SparseLUDetail::ordered(
-        {(this->_entry(Row, I::list[first + J]) = A.values[first + J], 0)...});
+        {(this->_store(Row, I::list[first + J], A.values[first + J]), 0)...});
     static_cast<void>(first);
   }
 
@@ -1272,14 +1489,15 @@ private:
   /** @brief The score is relative only for scaled pivot selection. */
   struct Pivot {
     std::size_t row;
-    T magnitude;
-    T score;
+    Magnitude magnitude;
+    Magnitude score;
   };
 
   template <bool Scaled, std::size_t K, std::size_t Row>
   void _consider(Pivot &best, const Scales<Scaled> &scales) {
-    const T magnitude = Base::Math::abs(this->L_.values[LP::list[Row] + K]);
-    const T score = _score<Scaled>(magnitude, Row, scales);
+    const Magnitude magnitude =
+        this->_candidate(this->L_.values[LP::list[Row] + K]);
+    const Magnitude score = _score<Scaled>(magnitude, Row, scales);
     if (score > best.score) {
       best = Pivot{Row, magnitude, score};
     }
@@ -1310,10 +1528,13 @@ private:
    */
   template <bool Scaled, std::size_t K, std::size_t... Candidates>
   bool _pivot(Scales<Scaled> &scales, Pack<Candidates...>, std::false_type) {
-    const T first = Base::Math::abs(this->U_.values[UP::list[K]]);
+    const Magnitude first = this->_candidate(this->U_.values[UP::list[K]]);
     Pivot best{K, first, _score<Scaled>(first, K, scales)};
     SparseLUDetail::ordered(
         {(this->_consider<Scaled, K, Candidates>(best, scales), 0)...});
+    if (!this->factor_valid_) {
+      return false;
+    }
     if (best.magnitude < this->division_min) {
       this->_reject();
       return false;
@@ -1326,8 +1547,11 @@ private:
   /** @brief A single unscaled candidate requires only the acceptance test. */
   template <bool Scaled, std::size_t K, std::size_t P>
   bool _pivot(Scales<Scaled> &scales, Pack<P>, std::true_type) {
-    if (Base::Math::abs(this->L_.values[LP::list[P] + K]) <
-        this->division_min) {
+    const Magnitude value = this->_candidate(this->L_.values[LP::list[P] + K]);
+    if (!this->factor_valid_) {
+      return false;
+    }
+    if (value < this->division_min) {
       this->_reject();
       return false;
     }
@@ -1340,7 +1564,11 @@ private:
   template <std::size_t K, std::size_t Row, std::size_t... J>
   void _eliminate(T pivot, T inverse, Pack<J...>) {
     T &entry = this->L_.values[LP::list[Row] + K];
-    entry = inverse == T(0) ? entry / pivot : entry * inverse;
+    entry =
+        Scalar::zero(inverse) ? Scalar::divide(entry, pivot) : entry * inverse;
+    if (!this->_check_factor(entry)) {
+      return;
+    }
     const T factor = entry;
     SparseLUDetail::ordered(
         {(this->_entry(Row, J) -= factor * this->U_.values[UP::list[K] + J - K],
@@ -1348,15 +1576,28 @@ private:
     static_cast<void>(factor);
   }
 
+  /** @brief Checks only the structurally possible entries above this pivot. */
+  template <std::size_t K, std::size_t... J> void _check_upper(Pack<J...>) {
+    SparseLUDetail::ordered(
+        {(this->_check_factor(this->U_.values[UP::list[K] + J - K]), 0)...});
+  }
+
+  /** @brief Reuses the reciprocal across all structurally possible rows. */
   template <std::size_t K, std::size_t... Rows>
   void _eliminate_rows(Pack<Rows...>) {
+    using Columns = Selected<Stage<K + 1>::updates>;
+    if (Is_Complex_Type<T>::value) {
+      this->_check_upper<K>(Columns{});
+      if (!this->factor_valid_) {
+        return;
+      }
+    }
     if (sizeof...(Rows) != 0 || CACHE_INVERSE) {
       const T pivot = this->U_.values[UP::list[K]];
-      const T inverse = _inverse(pivot);
+      const T inverse = Scalar::inverse(pivot);
       if (CACHE_INVERSE) {
         this->inverse_diagonal_[K] = inverse;
       }
-      using Columns = Selected<Stage<K + 1>::updates>;
       SparseLUDetail::ordered(
           {(this->_eliminate<K, Rows>(pivot, inverse, Columns{}), 0)...});
     }
@@ -1403,10 +1644,10 @@ private:
   /** @brief Uses a cached reciprocal only if safe when the factors were built.
    */
   T _divide(T value, std::size_t i) const {
-    if (CACHE_INVERSE && this->inverse_diagonal_[i] != T(0)) {
+    if (CACHE_INVERSE && !Scalar::zero(this->inverse_diagonal_[i])) {
       return value * this->inverse_diagonal_[i];
     }
-    return value / this->U_.values[UP::list[i]];
+    return Scalar::divide(value, this->U_.values[UP::list[i]]);
   }
 
   /** @brief Applies full triangular spans to large or dense inputs. */

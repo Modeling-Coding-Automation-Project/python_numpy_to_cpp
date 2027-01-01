@@ -176,6 +176,9 @@
     <ClInclude Include="..\python_numpy\python_numpy_templates.hpp" />
     <ClInclude Include="..\python_numpy\python_numpy_transpose_operation.hpp" />
     <ClInclude Include="check_base_matrix.hpp" />
+    <ClInclude Include="check_complex_eigen.hpp" />
+    <ClInclude Include="check_complex_lu.hpp" />
+    <ClInclude Include="check_complex_svd.hpp" />
     <ClInclude Include="check_python_numpy.hpp" />
     <ClInclude Include="check_singular_value_decomposition.hpp" />
     <ClInclude Include="check_sorting_searching_and_counting.hpp" />

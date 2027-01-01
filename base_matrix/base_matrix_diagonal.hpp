@@ -1697,6 +1697,37 @@ inline Matrix<T, L, M> operator*(const Matrix<T, L, M> &A,
   return result;
 }
 
+/**
+ * @brief Scales each complex column by a real singular value.
+ *
+ * The real diagonal stays compact, so no complex diagonal or zero imaginary
+ * products are needed when reconstructing U * S * Vh.
+ */
+template <class C, std::size_t M, std::size_t N>
+inline typename std::enable_if<Is_Complex_Type<C>::value, Matrix<C, M, N>>::type
+operator*(const Matrix<C, M, N> &a,
+          const DiagMatrix<typename ComplexTraits<C>::Real, N> &s) {
+  Matrix<C, M, N> out;
+  IndexRange::apply<N>([&](std::size_t j) {
+    IndexRange::apply<M>(
+        [&](std::size_t i) { out.data[j][i] = a.data[j][i] * s.data[j]; });
+  });
+  return out;
+}
+
+/** @brief Scales the rows of a complex matrix by a real diagonal factor. */
+template <class C, std::size_t M, std::size_t N>
+inline typename std::enable_if<Is_Complex_Type<C>::value, Matrix<C, M, N>>::type
+operator*(const DiagMatrix<typename ComplexTraits<C>::Real, M> &s,
+          const Matrix<C, M, N> &a) {
+  Matrix<C, M, N> out;
+  IndexRange::apply<N>([&](std::size_t j) {
+    IndexRange::apply<M>(
+        [&](std::size_t i) { out.data[j][i] = s.data[i] * a.data[j][i]; });
+  });
+  return out;
+}
+
 /* Trace */
 namespace DiagMatrixTrace {
 

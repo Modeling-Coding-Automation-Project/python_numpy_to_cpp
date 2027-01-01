@@ -648,665 +648,315 @@ using LinalgSolverEigReal_Type = decltype(make_LinalgSolverEigReal<A_Type>());
 
 namespace ForLinalgSolverEig {
 
-template <typename T, std::size_t M>
-using EigenValues_Type = Matrix<DefDense, Base::Matrix::Complex<T>, M, 1>;
+/** @brief Real inputs retain the library complex result by default. */
+template <typename T>
+using Result = Base::Matrix::EigenOperation::ComplexResult<T>;
 
 template <typename T, std::size_t M>
-using EigenVectors_Type = Matrix<DefDense, Base::Matrix::Complex<T>, M, M>;
+using EigenValues_Type = Matrix<DefDense, Result<T>, M, 1>;
 
-} // namespace ForLinalgSolverEig
+template <typename T, std::size_t M>
+using EigenVectors_Type = Matrix<DefDense, Result<T>, M, M>;
 
-/* Linalg solver for Complex Eigen values and vectors of Dense and Sparse Matrix
+/** @brief Passes a dense input directly to the general eigensolver. */
+template <typename T, std::size_t M>
+inline const Base::Matrix::Matrix<T, M, M> &
+dense_input(const Matrix<DefDense, T, M, M> &A) {
+  return A.matrix;
+}
+
+/** @brief Expands the structural zeros before Hessenberg transformations. */
+template <typename T, std::size_t M, typename Available>
+inline Base::Matrix::Matrix<T, M, M>
+dense_input(const Matrix<DefSparse, T, M, M, Available> &A) {
+  return Base::Matrix::output_dense_matrix(A.matrix);
+}
+
+/**
+ * @brief Shared interface to the bounded complex QR and inverse iterations.
+ *
+ * A real or complex matrix can have complex eigenvalues. The output
+ * representation is independent of the precision used for tolerances.
+ *
+ * @tparam A Input matrix type, either dense or fixed CSR.
+ * @tparam C Complex output scalar with the input's component precision.
  */
-
-/** @brief Linalg solver for Complex Eigen values and vectors of Dense Matrix.
- * This class provides methods to compute eigenvalues and eigenvectors of dense
- * matrices with complex number types (float or double). It uses the Eigen
- * library
- * for the underlying computations.
- * @tparam T The data type of the matrix elements (e.g., float, double).
- * @tparam M The number of columns and rows in the square matrix.
- */
-template <typename T, std::size_t M> class LinalgSolverEigDense {
+template <typename A, typename C> class General {
 public:
-  /* Type */
-  using Value_Type = T;
-  static_assert(std::is_same<T, double>::value || std::is_same<T, float>::value,
-                "Value data type must be float or double.");
+  using A_Type = A;
+  using Value_Type = typename A::Value_Type;
+  using Value_Complex_Type = C;
+  static_assert(std::is_same<Value_Type, double>::value ||
+                    std::is_same<Value_Type, float>::value,
+                "Eigenvalue components must be float or double.");
+  static_assert(
+      Is_Complex_Type<C>::value &&
+          std::is_same<typename UnderlyingType<C>::Type, Value_Type>::value,
+      "The complex result must match the component precision.");
+  static constexpr std::size_t ROWS = A::ROWS;
+  static constexpr std::size_t COLS = A::COLS;
+  static constexpr bool IS_COMPLEX = A::IS_COMPLEX;
 
-  using A_Type = Matrix<DefDense, T, M, M>;
-  using EigenSolver_Type = Base::Matrix::EigenSolverComplex<T, M>;
+  using EigenSolver_Type = Base::Matrix::EigenSolverComplex<
+      typename std::conditional<!IS_COMPLEX &&
+                                    std::is_same<C, Complex<Value_Type>>::value,
+                                Value_Type, C>::type,
+      ROWS>;
+  using EigenValues_Type = ForLinalgSolverEig::EigenValues_Type<C, ROWS>;
+  using EigenVectors_Type = ForLinalgSolverEig::EigenVectors_Type<C, ROWS>;
 
-public:
-  /* Constructor */
-  LinalgSolverEigDense() : Eigen_solver_() {}
-
-  /* Copy Constructor */
-  LinalgSolverEigDense(const LinalgSolverEigDense<T, M> &other)
-      : Eigen_solver_(other.Eigen_solver_) {}
-
-  LinalgSolverEigDense<T, M> &
-  operator=(const LinalgSolverEigDense<T, M> &other) {
-    if (this != &other) {
-      this->Eigen_solver_ = other.Eigen_solver_;
-    }
-    return *this;
+  /** @brief Starts a fresh QR solve and resets the accumulated sweep count. */
+  inline void solve_eigen_values(const A_Type &matrix) {
+    this->Eigen_solver_.solve_eigen_values(dense_input(matrix));
   }
 
-  /* Move Constructor */
-  LinalgSolverEigDense(LinalgSolverEigDense<T, M> &&other) noexcept
-      : Eigen_solver_(std::move(other.Eigen_solver_)) {}
-
-  LinalgSolverEigDense<T, M> &
-  operator=(LinalgSolverEigDense<T, M> &&other) noexcept {
-    if (this != &other) {
-      this->Eigen_solver_ = std::move(other.Eigen_solver_);
-    }
-    return *this;
-  }
-
-  /* Solve method */
-
-  /**
-   * @brief Computes the eigenvalues of the given matrix.
-   *
-   * This function uses the internal Eigen solver to compute the eigenvalues
-   * of the matrix contained in the input parameter A. The results are stored
-   * within the solver for later retrieval.
-   *
-   * @param A An object containing the matrix for which eigenvalues are to be
-   * computed.
-   */
-  inline void solve_eigen_values(const A_Type &A) {
-    this->Eigen_solver_.solve_eigen_values(A.matrix);
-  }
-
-  /**
-   * @brief Continues solving for eigenvalues if the solver supports it.
-   *
-   * This function allows the solver to continue computing eigenvalues if it
-   * has not yet completed the process. It is useful for iterative solvers.
-   */
-  inline void continue_solving_eigen_values(void) {
+  /** @brief Applies another QR sweep budget to the stored Hessenberg matrix. */
+  inline void continue_solving_eigen_values() {
     this->Eigen_solver_.continue_solving_eigen_values();
   }
 
   /**
-   * @brief Computes the eigenvectors of the given matrix.
-   *
-   * This function uses the internal Eigen solver to compute the eigenvectors
-   * of the matrix contained in the input parameter A. The results are stored
-   * within the solver for later retrieval.
-   *
-   * @param A An object containing the matrix for which eigenvectors are to be
-   * computed.
+   * @brief Computes right eigenvectors using the current eigenvalue estimates.
+   * @param matrix The same matrix passed to solve_eigen_values.
    */
-  inline void solve_eigen_vectors(const A_Type &A) {
-    this->Eigen_solver_.solve_eigen_vectors(A.matrix);
+  inline void solve_eigen_vectors(const A_Type &matrix) {
+    this->Eigen_solver_.solve_eigen_vectors(dense_input(matrix));
   }
 
-  /* Get */
-
-  /**
-   * @brief Retrieves the computed eigenvalues.
-   *
-   * This function returns the eigenvalues computed by the solver as a
-   * ForLinalgSolverEig::EigenValues_Type object.
-   *
-   * @return A ForLinalgSolverEig::EigenValues_Type object containing the
-   * eigenvalues.
-   */
-  inline auto get_eigen_values(void)
-      -> ForLinalgSolverEig::EigenValues_Type<T, M> {
-    return ForLinalgSolverEig::EigenValues_Type<T, M>(
-        Base::Matrix::Matrix<Base::Matrix::Complex<T>, M, 1>(
-            this->Eigen_solver_.get_eigen_values()));
+  /** @brief Solves both stages, expanding a fixed CSR input only once. */
+  inline void solve_eigen_values_and_vectors(const A_Type &matrix) {
+    this->Eigen_solver_.solve_eigen_values_and_vectors(dense_input(matrix));
   }
 
-  /**
-   * @brief Retrieves the computed eigenvectors.
-   *
-   * This function returns the eigenvectors computed by the solver as a
-   * ForLinalgSolverEig::EigenVectors_Type object.
-   *
-   * @return A ForLinalgSolverEig::EigenVectors_Type object containing the
-   * eigenvectors.
-   */
-  inline auto get_eigen_vectors(void)
-      -> ForLinalgSolverEig::EigenVectors_Type<T, M> {
-    return ForLinalgSolverEig::EigenVectors_Type<T, M>(
-        this->Eigen_solver_.get_eigen_vectors());
+  /** @brief Returns the unsorted eigenvalues as a column vector. */
+  inline EigenValues_Type get_eigen_values() const {
+    return EigenValues_Type(Base::Matrix::Matrix<C, ROWS, 1>(
+        this->Eigen_solver_.get_eigen_values()));
   }
 
-  /**
-   * @brief Retrieves the maximum number of iterations allowed for the solver.
-   *
-   * This function returns the maximum number of iterations that the solver is
-   * allowed to perform when computing eigenvalues and eigenvectors.
-   *
-   * @return The maximum number of iterations.
-   */
-  inline std::size_t get_iteration_max(void) {
+  /** @brief Returns one right eigenvector per eigenvalue in matching order. */
+  inline EigenVectors_Type get_eigen_vectors() const {
+    return EigenVectors_Type(this->Eigen_solver_.get_eigen_vectors());
+  }
+
+  /** @brief Reports the result of the latest QR or inverse-iteration stage. */
+  inline Base::Matrix::EigenSolverStatus get_status() const {
+    return this->Eigen_solver_.get_status();
+  }
+
+  /** @brief Reports whether all subdiagonal entries have deflated. */
+  inline bool eigen_values_converged() const {
+    return this->Eigen_solver_.eigen_values_converged();
+  }
+
+  /** @brief Reports whether all computed columns passed the residual test. */
+  inline bool eigen_vectors_converged() const {
+    return this->Eigen_solver_.eigen_vectors_converged();
+  }
+
+  /** @brief Returns the maximum number of QR sweeps per call. */
+  inline std::size_t get_iteration_max() const {
     return this->Eigen_solver_.iteration_max;
   }
 
-  /* Set */
+  /** @brief Sets the QR sweep budget, including any continuation call. */
+  inline void set_iteration_max(std::size_t count) {
+    this->Eigen_solver_.set_iteration_max(count);
+  }
 
-  /**
-   * @brief Sets the maximum number of iterations for the solver.
-   *
-   * This function allows the user to specify the maximum number of iterations
-   * that the solver should perform when computing eigenvalues and
-   * eigenvectors.
-   *
-   * @param iteration_max The maximum number of iterations to set.
-   */
-  inline void set_iteration_max(std::size_t iteration_max) {
-    this->Eigen_solver_.iteration_max = iteration_max;
+  /** @brief Sets the maximum number of inverse iterations per column. */
+  inline void set_iteration_max_for_eigen_vector(std::size_t count) {
+    this->Eigen_solver_.set_iteration_max_for_eigen_vector(count);
+  }
+
+  /** @brief Sets the real denominator floor in working units. */
+  inline void set_division_min(Value_Type value) {
+    this->Eigen_solver_.set_division_min(value);
+  }
+
+  /** @brief Sets the relative shift used by inverse iteration. */
+  inline void set_small_value(Value_Type value) {
+    this->Eigen_solver_.set_small_value(value);
+  }
+
+  /** @brief Sets the residual tolerance for each inner GMRES solve. */
+  inline void set_gmres_k_decay_rate(Value_Type value) {
+    this->Eigen_solver_.set_gmres_k_decay_rate(value);
   }
 
   /**
-   * @brief Sets the maximum number of iterations for eigenvector computation.
-   *
-   * This function allows the user to specify the maximum number of iterations
-   * that the solver should perform when computing eigenvectors.
-   *
-   * @param iteration_max_for_eigen_vector The maximum number of iterations to
-   * set for eigenvector computation.
+   * @brief Returns the residual A V - V diag(lambda) in the input units.
+   * @param matrix Original matrix used for both solve stages.
    */
-  inline void set_iteration_max_for_eigen_vector(
-      std::size_t iteration_max_for_eigen_vector) {
-    this->Eigen_solver_.iteration_max_for_eigen_vector =
-        iteration_max_for_eigen_vector;
+  inline EigenVectors_Type check_validity(const A_Type &matrix) const {
+    return EigenVectors_Type(
+        this->Eigen_solver_.check_validity(dense_input(matrix)));
   }
-
-  /**
-   * @brief Sets the minimum division value for the Eigen solver.
-   *
-   * This function assigns the specified value to the `division_min` parameter
-   * of the internal Eigen solver. The `division_min` parameter is typically
-   * used to avoid division by very small numbers, which can lead to numerical
-   * instability.
-   *
-   * @param division_min_in The minimum value to be used for divisions in the
-   * Eigen solver.
-   */
-  inline void set_division_min(const T &division_min_in) {
-    this->Eigen_solver_.division_min = division_min_in;
-  }
-
-  /**
-   * @brief Sets a small value threshold for numerical stability.
-   *
-   * This function allows the user to specify a small value that can be used
-   * to avoid numerical instability during computations, such as division by
-   * very small numbers.
-   *
-   * @param small_value_in The small value to set for numerical stability.
-   */
-  inline void set_small_value(const T &small_value_in) {
-    this->Eigen_solver_.small_value = small_value_in;
-  }
-
-  /**
-   * @brief Sets the decay rate for the GMRES method.
-   *
-   * This function allows the user to specify the decay rate for the GMRES
-   * method used in the Eigen solver. The decay rate can affect the convergence
-   * behavior of the solver.
-   *
-   * @param gmres_k_decay_rate_in The decay rate to set for the GMRES method.
-   */
-  inline void set_gmres_k_decay_rate(const T &gmres_k_decay_rate_in) {
-    this->Eigen_solver_.gmres_k_decay_rate = gmres_k_decay_rate_in;
-  }
-
-  /* Check */
-
-  /**
-   * @brief Checks the validity of the eigenvalues and eigenvectors for the
-   * given matrix.
-   *
-   * This function checks whether the computed eigenvalues and eigenvectors
-   * are valid for the provided matrix A. It returns a
-   * ForLinalgSolverEig::EigenVectors_Type object containing the results.
-   *
-   * @param A The input matrix for which validity is to be checked.
-   * @return A ForLinalgSolverEig::EigenVectors_Type object containing the
-   * validity check results.
-   */
-  inline auto check_validity(const A_Type &A)
-      -> ForLinalgSolverEig::EigenVectors_Type<T, M> {
-
-    return ForLinalgSolverEig::EigenVectors_Type<T, M>(
-        this->Eigen_solver_.check_validity(A.matrix));
-  }
-
-public:
-  /* Constant */
-  static constexpr std::size_t ROWS = M;
-  static constexpr std::size_t COLS = M;
-
-  static constexpr bool IS_COMPLEX = Is_Complex_Type<T>::value;
-  static_assert(!IS_COMPLEX, "Complex type is not supported.");
 
 protected:
-  /* Variable */
   EigenSolver_Type Eigen_solver_;
 };
 
-/* Linalg solver for Complex Eigen values and vectors of Diag Matrix */
-
-/** @brief Linalg solver for Complex Eigen values and vectors of Diag Matrix.
- * This class provides methods to compute eigenvalues and eigenvectors of
- * diagonal matrices with complex number types (float or double). It is designed
- * to work with matrices that have a diagonal structure.
- *
- * @tparam T The data type of the matrix elements (e.g., float, double).
- * @tparam M The number of columns and rows in the square diagonal matrix.
- */
-template <typename T, std::size_t M> class LinalgSolverEigDiag {
-public:
-  /* Type */
-  using Value_Type = T;
-  static_assert(std::is_same<T, double>::value || std::is_same<T, float>::value,
-                "Value data type must be float or double.");
-
-  using A_Type = Matrix<DefDiag, T, M>;
-  using EigenValues_Type = Matrix<DefDense, Base::Matrix::Complex<T>, M, 1>;
-  using EigenVectors_Type = Matrix<DefDiag, Base::Matrix::Complex<T>, M>;
-
-public:
-  /* Constructor */
-  LinalgSolverEigDiag() : _eigen_values() {}
-
-  /* Copy Constructor */
-  LinalgSolverEigDiag(const LinalgSolverEigDiag<T, M> &other)
-      : _eigen_values(other._eigen_values) {}
-
-  LinalgSolverEigDiag<T, M> &operator=(const LinalgSolverEigDiag<T, M> &other) {
-    if (this != &other) {
-      this->_eigen_values = other._eigen_values;
-    }
-    return *this;
-  }
-
-  /* Move Constructor */
-  LinalgSolverEigDiag(LinalgSolverEigDiag<T, M> &&other) noexcept
-      : _eigen_values(std::move(other._eigen_values)) {}
-
-  LinalgSolverEigDiag<T, M> &
-  operator=(LinalgSolverEigDiag<T, M> &&other) noexcept {
-    if (this != &other) {
-      this->_eigen_values = std::move(other._eigen_values);
-    }
-    return *this;
-  }
-
-  /* Solve method */
-
-  /**
-   * @brief Computes the eigenvalues of the given diagonal matrix.
-   *
-   * This function extracts the diagonal elements of the matrix A and stores
-   * them as eigenvalues in the internal _eigen_values member variable.
-   *
-   * @param A The input diagonal matrix for which eigenvalues are to be
-   * computed.
-   */
-  inline void solve_eigen_values(const Matrix<DefDiag, T, M> &A) {
-    this->_eigen_values =
-        EigenValues_Type(Base::Matrix::convert_matrix_real_to_complex(
-            Base::Matrix::Matrix<T, M, 1>(A.matrix.data)));
-  }
-
-  /**
-   * @brief Computes the eigenvectors of the given diagonal matrix.
-   *
-   * This function extracts the diagonal elements of the matrix A and stores
-   * them as eigenvectors in the internal _eigen_values member variable.
-   *
-   * @param A The input diagonal matrix for which eigenvectors are to be
-   * computed.
-   */
-  inline void solve_eigen_vectors(const Matrix<DefDiag, T, M> &A) {
-    this->_eigen_values =
-        EigenValues_Type(Base::Matrix::convert_matrix_real_to_complex(
-            Base::Matrix::Matrix<T, M, 1>(A.matrix.data)));
-  }
-
-  /* Get */
-
-  /**
-   * @brief Retrieves the computed eigenvalues.
-   *
-   * This function returns the eigenvalues computed by the solver as an
-   * EigenValues_Type object.
-   *
-   * @return An EigenValues_Type object containing the eigenvalues.
-   */
-  inline auto get_eigen_values(void) -> EigenValues_Type {
-    return EigenValues_Type(this->_eigen_values);
-  }
-
-  /**
-   * @brief Retrieves the eigenvectors of the diagonal matrix.
-   *
-   * Since the eigenvectors of a diagonal matrix are simply the identity
-   * matrix, this function returns an EigenVectors_Type object representing
-   * the identity matrix.
-   *
-   * @return An EigenVectors_Type object representing the identity matrix.
-   */
-  inline auto get_eigen_vectors(void) -> EigenVectors_Type {
-    return EigenVectors_Type(Base::Matrix::convert_matrix_real_to_complex(
-        Base::Matrix::DiagMatrix<T, M>::identity()));
-  }
-
-public:
-  /* Constant */
-  static constexpr std::size_t ROWS = M;
-  static constexpr std::size_t COLS = M;
-
-  static constexpr bool IS_COMPLEX = Is_Complex_Type<T>::value;
-  static_assert(!IS_COMPLEX, "Complex type is not supported.");
-
-protected:
-  /* Variable */
-  EigenValues_Type _eigen_values;
-};
-
-/* Linalg solver for Complex Eigen values and vectors of Sparse Matrix */
-
-/** @brief Linalg solver for Complex Eigen values and vectors of Sparse Matrix.
- * This class provides methods to compute eigenvalues and eigenvectors of
- * sparse matrices with complex number types (float or double). It is designed
- * to work with matrices that have a sparse structure, utilizing the Eigen
- * library for efficient computations.
- *
- * @tparam T The data type of the matrix elements (e.g., float, double).
- * @tparam M The number of columns and rows in the square sparse matrix.
- * @tparam SparseAvailable A type indicating whether sparse operations are
- * available.
- */
-template <typename T, std::size_t M, typename SparseAvailable>
-class LinalgSolverEigSparse {
-public:
-  /* Type */
-  using Value_Type = T;
-  static_assert(std::is_same<T, double>::value || std::is_same<T, float>::value,
-                "Value data type must be float or double.");
-
-  using A_Type = Matrix<DefSparse, T, M, M, SparseAvailable>;
-  using EigenSolver_Type = Base::Matrix::EigenSolverComplex<T, M>;
-
-public:
-  /* Constructor */
-  LinalgSolverEigSparse() : Eigen_solver_() {}
-
-  /* Copy Constructor */
-  LinalgSolverEigSparse(
-      const LinalgSolverEigSparse<T, M, SparseAvailable> &other)
-      : Eigen_solver_(other.Eigen_solver_) {}
-
-  LinalgSolverEigSparse<T, M, SparseAvailable> &
-  operator=(const LinalgSolverEigSparse<T, M, SparseAvailable> &other) {
-    if (this != &other) {
-      this->Eigen_solver_ = other.Eigen_solver_;
-    }
-    return *this;
-  }
-
-  /* Move Constructor */
-  LinalgSolverEigSparse(
-      LinalgSolverEigSparse<T, M, SparseAvailable> &&other) noexcept
-      : Eigen_solver_(std::move(other.Eigen_solver_)) {}
-
-  LinalgSolverEigSparse<T, M, SparseAvailable> &
-  operator=(LinalgSolverEigSparse<T, M, SparseAvailable> &&other) noexcept {
-    if (this != &other) {
-      this->Eigen_solver_ = std::move(other.Eigen_solver_);
-    }
-    return *this;
-  }
-
-public:
-  /* Solve method */
-
-  /**
-   * @brief Computes the eigenvalues of the given sparse matrix.
-   *
-   * This function uses the internal Eigen solver to compute the eigenvalues
-   * of the sparse matrix contained in the input parameter A. The results are
-   * stored within the solver for later retrieval.
-   *
-   * @param A An object containing the sparse matrix for which eigenvalues are
-   * to be computed.
-   */
-  inline void solve_eigen_values(const A_Type &A) {
-    this->Eigen_solver_.solve_eigen_values(
-        Base::Matrix::output_dense_matrix(A.matrix));
-  }
-
-  /**
-   * @brief Continues solving for eigenvalues if the solver supports it.
-   *
-   * This function allows the solver to continue computing eigenvalues if it
-   * has not yet completed the process. It is useful for iterative solvers.
-   */
-  inline void continue_solving_eigen_values(void) {
-    this->Eigen_solver_.continue_solving_eigen_values();
-  }
-
-  /**
-   * @brief Computes the eigenvectors of the given sparse matrix.
-   *
-   * This function uses the internal Eigen solver to compute the eigenvectors
-   * of the sparse matrix contained in the input parameter A. The results are
-   * stored within the solver for later retrieval.
-   *
-   * @param A An object containing the sparse matrix for which eigenvectors are
-   * to be computed.
-   */
-  inline void solve_eigen_vectors(const A_Type &A) {
-    this->Eigen_solver_.solve_eigen_vectors(
-        Base::Matrix::output_dense_matrix(A.matrix));
-  }
-
-  /* Get */
-
-  /**
-   * @brief Retrieves the computed eigenvalues.
-   *
-   * This function returns the eigenvalues computed by the solver as a
-   * ForLinalgSolverEig::EigenValues_Type object.
-   *
-   * @return A ForLinalgSolverEig::EigenValues_Type object containing the
-   * eigenvalues.
-   */
-  inline auto get_eigen_values(void)
-      -> ForLinalgSolverEig::EigenValues_Type<T, M> {
-    return ForLinalgSolverEig::EigenValues_Type<T, M>(
-        Base::Matrix::Matrix<Base::Matrix::Complex<T>, M, 1>(
-            this->Eigen_solver_.get_eigen_values()));
-  }
-
-  /**
-   * @brief Retrieves the computed eigenvectors.
-   *
-   * This function returns the eigenvectors computed by the solver as a
-   * ForLinalgSolverEig::EigenVectors_Type object.
-   *
-   * @return A ForLinalgSolverEig::EigenVectors_Type object containing the
-   * eigenvectors.
-   */
-  inline auto get_eigen_vectors(void)
-      -> ForLinalgSolverEig::EigenVectors_Type<T, M> {
-    return ForLinalgSolverEig::EigenVectors_Type<T, M>(
-        this->Eigen_solver_.get_eigen_vectors());
-  }
-
-  /* Set */
-
-  /**
-   * @brief Sets the maximum number of iterations for the solver.
-   *
-   * This function allows the user to specify the maximum number of iterations
-   * that the solver should perform when computing eigenvalues and
-   * eigenvectors.
-   *
-   * @param iteration_max The maximum number of iterations to set.
-   */
-  inline void set_iteration_max(const std::size_t &iteration_max) {
-    this->Eigen_solver_.iteration_max = iteration_max;
-  }
-
-  /**
-   * @brief Sets the maximum number of iterations for eigenvector computation.
-   *
-   * This function allows the user to specify the maximum number of iterations
-   * that the solver should perform when computing eigenvectors.
-   *
-   * @param iteration_max_for_eigen_vector The maximum number of iterations to
-   * set for eigenvector computation.
-   */
-  inline void set_iteration_max_for_eigen_vector(
-      const std::size_t &iteration_max_for_eigen_vector) {
-    this->Eigen_solver_.iteration_max_for_eigen_vector =
-        iteration_max_for_eigen_vector;
-  }
-
-  /**
-   * @brief Sets the minimum division value for the Eigen solver.
-   *
-   * This function assigns the specified value to the `division_min` parameter
-   * of the internal Eigen solver. The `division_min` parameter is typically
-   * used to avoid division by very small numbers, which can lead to numerical
-   * instability.
-   *
-   * @param division_min_in The minimum value to be used for divisions in the
-   * Eigen solver.
-   */
-  inline void set_division_min(const T &division_min_in) {
-    this->Eigen_solver_.division_min = division_min_in;
-  }
-
-  /**
-   * @brief Sets a small value threshold for numerical stability.
-   *
-   * This function allows the user to specify a small value that can be used
-   * to avoid numerical instability during computations, such as division by
-   * very small numbers.
-   *
-   * @param small_value_in The small value to set for numerical stability.
-   */
-  inline void set_small_value(const T &small_value_in) {
-    this->Eigen_solver_.small_value = small_value_in;
-  }
-
-  /* Check */
-
-  /**
-   * @brief Checks the validity of the eigenvalues and eigenvectors for the
-   * given sparse matrix.
-   *
-   * This function checks whether the computed eigenvalues and eigenvectors
-   * are valid for the provided matrix A. It returns a
-   * ForLinalgSolverEig::EigenVectors_Type object containing the results.
-   *
-   * @param A The input sparse matrix for which validity is to be checked.
-   * @return A ForLinalgSolverEig::EigenVectors_Type object containing the
-   * validity check results.
-   */
-  inline auto check_validity(const A_Type &A)
-      -> ForLinalgSolverEig::EigenVectors_Type<T, M> {
-
-    return ForLinalgSolverEig::EigenVectors_Type<T, M>(
-        this->Eigen_solver_.check_validity(
-            Base::Matrix::output_dense_matrix(A.matrix)));
-  }
-
-public:
-  /* Constant */
-  static constexpr std::size_t ROWS = M;
-  static constexpr std::size_t COLS = M;
-
-  static constexpr bool IS_COMPLEX = Is_Complex_Type<T>::value;
-  static_assert(!IS_COMPLEX, "Complex type is not supported.");
-
-protected:
-  /* Variable */
-  EigenSolver_Type Eigen_solver_;
-};
-
-/* make LinalgSolverEig Complex */
+} // namespace ForLinalgSolverEig
 
 /**
- * @brief Factory function to create a LinalgSolverEig instance based on the
- * type of matrix provided.
+ * @brief Computes complex eigenpairs of a dense square matrix.
+ * @tparam T Input scalar, real or complex.
+ * @tparam M Number of rows and columns.
+ * @tparam C Complex type used for returned values and vectors.
+ */
+template <typename T, std::size_t M, typename C = ForLinalgSolverEig::Result<T>>
+class LinalgSolverEigDense
+    : public ForLinalgSolverEig::General<Matrix<DefDense, T, M, M>, C> {};
+
+/**
+ * @brief Computes complex eigenpairs of a fixed CSR matrix.
+ * @tparam T Input scalar, real or complex.
+ * @tparam M Number of rows and columns.
+ * @tparam SparseAvailable Structural nonzero pattern of the input.
+ * @tparam C Complex type used for returned values and vectors.
+ */
+template <typename T, std::size_t M, typename SparseAvailable,
+          typename C = ForLinalgSolverEig::Result<T>>
+class LinalgSolverEigSparse
+    : public ForLinalgSolverEig::General<
+          Matrix<DefSparse, T, M, M, SparseAvailable>, C> {};
+
+/**
+ * @brief Reads diagonal eigenvalues directly and returns the canonical basis.
  *
- * This function uses SFINAE (Substitution Failure Is Not An Error) to determine
- * the type of matrix and return the appropriate LinalgSolverEig instance.
+ * No iterative solver or dense M-by-M workspace is needed for diagonal input.
+ * Repeated diagonal elements retain their distinct coordinate vectors.
  *
- * @tparam A_Type The type of the matrix for which the solver is to be created.
- * @return A LinalgSolverEig instance suitable for the given matrix type.
+ * @tparam T Input scalar, real or complex.
+ * @tparam M Number of diagonal entries.
+ * @tparam C Complex type used for returned values and vectors.
+ */
+template <typename T, std::size_t M, typename C = ForLinalgSolverEig::Result<T>>
+class LinalgSolverEigDiag {
+public:
+  using A_Type = Matrix<DefDiag, T, M>;
+  using Value_Type = typename A_Type::Value_Type;
+  using Value_Complex_Type = C;
+  static_assert(std::is_same<Value_Type, double>::value ||
+                    std::is_same<Value_Type, float>::value,
+                "Eigenvalue components must be float or double.");
+  static_assert(
+      Is_Complex_Type<C>::value &&
+          std::is_same<typename UnderlyingType<C>::Type, Value_Type>::value,
+      "The complex result must match the component precision.");
+  static constexpr std::size_t ROWS = M;
+  static constexpr std::size_t COLS = M;
+  static constexpr bool IS_COMPLEX = A_Type::IS_COMPLEX;
+  using EigenValues_Type = ForLinalgSolverEig::EigenValues_Type<C, M>;
+  using EigenVectors_Type = Matrix<DefDiag, C, M>;
+
+  /** @brief Copies finite diagonal entries without changing their order. */
+  inline void solve_eigen_values(const A_Type &A) {
+    status_ = Base::Matrix::EigenSolverStatus::converged;
+    for (std::size_t i = 0; i < M; ++i) {
+      if (!Base::Matrix::finite_scalar(A(i))) {
+        status_ = Base::Matrix::EigenSolverStatus::non_finite_input;
+        _eigen_values = EigenValues_Type();
+        return;
+      }
+      _eigen_values(i) = Base::Matrix::complex_cast<C>(A(i));
+    }
+  }
+
+  /** @brief Updates the values associated with the canonical basis. */
+  inline void solve_eigen_vectors(const A_Type &A) { solve_eigen_values(A); }
+
+  /** @brief Computes diagonal eigenpairs in one pass. */
+  inline void solve_eigen_values_and_vectors(const A_Type &A) {
+    solve_eigen_values(A);
+  }
+
+  /** @brief Reports whether the diagonal was finite. */
+  inline Base::Matrix::EigenSolverStatus get_status() const { return status_; }
+
+  /** @brief Returns true once every diagonal entry is known to be finite. */
+  inline bool eigen_values_converged() const {
+    return status_ == Base::Matrix::EigenSolverStatus::converged;
+  }
+
+  /** @brief The canonical basis is available with the diagonal values. */
+  inline bool eigen_vectors_converged() const {
+    return eigen_values_converged();
+  }
+
+  /** @brief Returns the input diagonal as a complex column vector. */
+  inline EigenValues_Type get_eigen_values() const { return _eigen_values; }
+
+  /** @brief Returns the identity matrix in compact diagonal storage. */
+  inline EigenVectors_Type get_eigen_vectors() const {
+    return EigenVectors_Type::identity();
+  }
+
+protected:
+  EigenValues_Type _eigen_values;
+  Base::Matrix::EigenSolverStatus status_ =
+      Base::Matrix::EigenSolverStatus::not_started;
+};
+
+/**
+ * @brief Selects complex QR for a dense real or complex square matrix.
+ * @tparam A_Type Dense input type.
+ * @tparam C Complex result type. The default preserves a complex input type
+ * or selects Complex<T> for a real T.
  */
 template <
     typename A_Type,
+    typename C =
+        ForLinalgSolverEig::Result<typename A_Type::Value_Complex_Type>,
     typename std::enable_if<Is_Dense_Matrix<A_Type>::value>::type * = nullptr>
 inline auto make_LinalgSolverEig()
-    -> LinalgSolverEigDense<typename A_Type::Value_Complex_Type, A_Type::ROWS> {
-
-  return LinalgSolverEigDense<typename A_Type::Value_Complex_Type,
-                              A_Type::ROWS>();
+    -> LinalgSolverEigDense<typename A_Type::Value_Complex_Type, A_Type::ROWS,
+                            C> {
+  static_assert(A_Type::ROWS == A_Type::COLS,
+                "Eigenvalues require a square matrix.");
+  return {};
 }
 
-/** @brief Factory function to create a LinalgSolverEig instance for diagonal
- * matrices.
- *
- * This function is specialized for diagonal matrices and returns a
- * LinalgSolverEigDiag instance.
- *
- * @tparam A_Type The type of the diagonal matrix for which the solver is to be
- * created.
- * @return A LinalgSolverEigDiag instance suitable for the given diagonal matrix
- * type.
- */
-template <typename A_Type, typename std::enable_if<
-                               Is_Diag_Matrix<A_Type>::value>::type * = nullptr>
-inline auto make_LinalgSolverEig()
-    -> LinalgSolverEigDiag<typename A_Type::Value_Complex_Type, A_Type::ROWS> {
-
-  return LinalgSolverEigDiag<typename A_Type::Value_Complex_Type,
-                             A_Type::ROWS>();
-}
-
-/** @brief Factory function to create a LinalgSolverEig instance for sparse
- * matrices.
- *
- * This function is specialized for sparse matrices and returns a
- * LinalgSolverEigSparse instance.
- *
- * @tparam A_Type The type of the sparse matrix for which the solver is to be
- * created.
- * @return A LinalgSolverEigSparse instance suitable for the given sparse matrix
- * type.
+/**
+ * @brief Selects direct extraction of diagonal eigenpairs.
+ * @tparam A_Type Diagonal input type.
+ * @tparam C Complex scalar used to return both values and vectors.
  */
 template <
     typename A_Type,
+    typename C =
+        ForLinalgSolverEig::Result<typename A_Type::Value_Complex_Type>,
+    typename std::enable_if<Is_Diag_Matrix<A_Type>::value>::type * = nullptr>
+inline auto make_LinalgSolverEig()
+    -> LinalgSolverEigDiag<typename A_Type::Value_Complex_Type, A_Type::ROWS,
+                           C> {
+  return {};
+}
+
+/**
+ * @brief Selects complex QR for a square matrix stored in fixed CSR format.
+ * @tparam A_Type Sparse input type.
+ * @tparam C Complex scalar used to return both values and vectors.
+ */
+template <
+    typename A_Type,
+    typename C =
+        ForLinalgSolverEig::Result<typename A_Type::Value_Complex_Type>,
     typename std::enable_if<Is_Sparse_Matrix<A_Type>::value>::type * = nullptr>
 inline auto make_LinalgSolverEig()
     -> LinalgSolverEigSparse<typename A_Type::Value_Complex_Type, A_Type::ROWS,
-                             typename A_Type::SparseAvailable_Type> {
-
-  return LinalgSolverEigSparse<typename A_Type::Value_Complex_Type,
-                               A_Type::ROWS,
-                               typename A_Type::SparseAvailable_Type>();
+                             typename A_Type::SparseAvailable_Type, C> {
+  static_assert(A_Type::ROWS == A_Type::COLS,
+                "Eigenvalues require a square matrix.");
+  return {};
 }
 
-/* LinalgSolverEig Complex Type */
-template <typename A_Type>
-using LinalgSolverEig_Type = decltype(make_LinalgSolverEig<A_Type>());
+/** @brief Type of the complex eigenpair solver selected for the input. */
+template <typename A_Type,
+          typename C =
+              ForLinalgSolverEig::Result<typename A_Type::Value_Complex_Type>>
+using LinalgSolverEig_Type = decltype(make_LinalgSolverEig<A_Type, C>());
 
 } // namespace PythonNumpy
 
