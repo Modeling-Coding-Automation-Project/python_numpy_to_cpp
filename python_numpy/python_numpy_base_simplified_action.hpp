@@ -2275,7 +2275,9 @@ struct ComplexSumSquaresTemplate<T, Matrix_Type, I, J, true> {
     using Value_Complex_Type = typename Matrix_Type::Value_Complex_Type;
 
     Value_Complex_Type value = matrix.template get<I, J>();
-    sum_of_squares += value.real * value.real + value.imag * value.imag;
+    using Parts = Base::Matrix::ComplexTraits<Value_Complex_Type>;
+    const T r = Parts::real(value), i = Parts::imag(value);
+    sum_of_squares += r * r + i * i;
   }
 };
 
@@ -2443,7 +2445,10 @@ template <typename Matrix_Type> struct Normalizer<Matrix_Type, std::true_type> {
     ComplexRow<ValueType, Matrix_Type, Matrix_Type::ROWS, Matrix_Type::COLS,
                (Matrix_Type::ROWS - 1)>::sum_squares(sum_of_squares, matrix);
 
-    return PythonMath::sqrt(sum_of_squares);
+    // A decomposition residual can be far below the default division floor.
+    return sum_of_squares == ValueType(0)
+               ? ValueType(0)
+               : Base::Math::sqrt(sum_of_squares, ValueType(0));
   }
 };
 
@@ -2471,6 +2476,11 @@ inline auto squared_value(const Complex<T> &value)
     -> decltype(value.real * value.real + value.imag * value.imag) {
   return value.real * value.real + value.imag * value.imag;
 }
+
+/** @brief Computes the squared magnitude of a standard complex entry. */
+template <class T> inline T squared_value(const std::complex<T> &value) {
+  return value.real() * value.real() + value.imag() * value.imag();
+}
 /**
  * @brief Computes the Frobenius norm from the entries present in storage.
  *
@@ -2489,7 +2499,9 @@ inline typename A::Value_Type norm(const A &a, ComplexTag, std::true_type) {
       typename A::Matrix_Type{}, a, [&](NumpyMathDetail::Position p) {
         sum += squared_value(NumpyMathDetail::read_stored(a, p));
       });
-  return PythonMath::sqrt(sum);
+  using T = typename A::Value_Type;
+  return ComplexTag::value ? (sum == T(0) ? T(0) : Base::Math::sqrt(sum, T(0)))
+                           : PythonMath::sqrt(sum);
 }
 /**
  * @brief Computes the Frobenius norm using coordinate templates.

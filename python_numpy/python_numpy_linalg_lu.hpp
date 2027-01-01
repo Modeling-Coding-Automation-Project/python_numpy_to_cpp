@@ -6,7 +6,7 @@
  * decomposition solver for dense, diagonal, and sparse matrices, mimicking
  * Python's numpy.linalg functionality in C++. The main class, `LinalgSolverLU`,
  * is a template class designed to work with various matrix types, supporting
- * both single and double precision floating point values. The solver provides
+ * real and complex elements in single or double precision. The solver provides
  * methods for factorization, solving with iterative refinement, extracting
  * L and U matrices, and computing the determinant.
  *
@@ -40,7 +40,7 @@ namespace LinalgLU_Operation {
  */
 template <typename A_Type, bool Sparse = Is_Sparse_Matrix<A_Type>::value>
 struct Factorization {
-  using T = typename A_Type::Value_Type;
+  using T = typename A_Type::Value_Complex_Type;
   static constexpr std::size_t M = A_Type::ROWS;
   using Type = Base::Matrix::LUDecomposition<T, M>;
 
@@ -104,9 +104,11 @@ template <typename A_Type> class LinalgSolverLU {
 public:
   /* Type */
   using Value_Type = typename A_Type::Value_Type;
+  using Value_Complex_Type = typename A_Type::Value_Complex_Type;
+  static_assert(A_Type::ROWS == A_Type::COLS, "LU requires a square matrix.");
   static_assert(std::is_same<Value_Type, double>::value ||
                     std::is_same<Value_Type, float>::value,
-                "Value data type must be float or double.");
+                "LU requires float or double components.");
 
   using SparseAvailable_Type = typename A_Type::SparseAvailable_Type;
   using Decomposition_Type = typename Factorization::Type;
@@ -119,7 +121,7 @@ public:
 
 protected:
   /* Type */
-  using T_ = typename A_Type::Value_Type;
+  using T_ = Value_Complex_Type;
   using Vector_ = Base::Matrix::Vector<T_, A_Type::ROWS>;
 
   using Lower_Type_ = Matrix<DefSparse, T_, A_Type::ROWS, A_Type::ROWS,
@@ -174,7 +176,7 @@ public:
    *
    * @tparam CORRECTIONS Number of correction passes per column, two by
    * default. Zero returns the initial triangular solve.
-   * @tparam ResidualT Accumulator for residuals, optionally wider than T_.
+   * @tparam ResidualT Accumulator, or component precision for complex inputs.
    * @param coefficients Original coefficient matrix.
    * @param rhs Dense right-hand sides, one per column, or a base vector.
    * @return Solutions in the shape of B, or zeros on factorization failure.
@@ -245,7 +247,7 @@ public:
   /* Set */
 
   /**
-   * @brief Sets the minimum value for division in the LU decomposition.
+   * @brief Sets the absolute pivot threshold in the real component type.
    *
    * This function allows the user to specify a minimum value for division
    * during the LU decomposition process. It can help avoid numerical issues
@@ -253,7 +255,7 @@ public:
    *
    * @param division_min The minimum value for division.
    */
-  inline void set_division_min(const T_ &division_min) {
+  inline void set_division_min(const Value_Type &division_min) {
     this->LU_decomposer_.division_min = division_min;
   }
 
@@ -263,7 +265,6 @@ public:
   static constexpr std::size_t COLS = A_Type::COLS;
 
   static constexpr bool IS_COMPLEX = Is_Complex_Type<T_>::value;
-  static_assert(!IS_COMPLEX, "Complex type is not supported.");
 
 protected:
   /* Variable */

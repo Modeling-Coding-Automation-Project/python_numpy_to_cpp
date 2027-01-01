@@ -1,6 +1,6 @@
 /**
  * @file python_numpy_singular_value_decomposition.hpp
- * @brief Reduced singular value decomposition for fixed-size real matrices.
+ * @brief Reduced singular value decomposition for real and complex matrices.
  *
  * The solver exposes the factors of numpy.linalg.svd(A, full_matrices=False)
  * or computes only the singular values. The input type selects the dense,
@@ -37,17 +37,17 @@ template <typename A_Type, bool ComputeVectors, std::size_t MaxSweeps,
           typename Storage = typename A_Type::Matrix_Type>
 struct Factorization {
   using Type = Base::Matrix::SingularValueDecomposition<
-      typename A_Type::Value_Type, A_Type::ROWS, A_Type::COLS, ComputeVectors,
-      MaxSweeps, WorkT, Bits>;
+      typename A_Type::Value_Complex_Type, A_Type::ROWS, A_Type::COLS,
+      ComputeVectors, MaxSweeps, WorkT, Bits>;
 };
 
 /** @brief Orders the absolute diagonal entries without Jacobi rotations. */
 template <typename A_Type, bool ComputeVectors, std::size_t MaxSweeps,
           typename WorkT, int Bits>
 struct Factorization<A_Type, ComputeVectors, MaxSweeps, WorkT, Bits, DefDiag> {
-  using Type =
-      Base::Matrix::DiagonalSVD<typename A_Type::Value_Type, A_Type::ROWS,
-                                ComputeVectors, MaxSweeps, WorkT, Bits>;
+  using Type = Base::Matrix::DiagonalSVD<typename A_Type::Value_Complex_Type,
+                                         A_Type::ROWS, ComputeVectors,
+                                         MaxSweeps, WorkT, Bits>;
 };
 
 /** @brief Preserves the compile-time CSR pattern for sparse Jacobi sweeps. */
@@ -63,16 +63,16 @@ struct Factorization<A_Type, ComputeVectors, MaxSweeps, WorkT, Bits,
 } // namespace LinalgSVD_Operation
 
 /**
- * @brief Factors A into U * S * Vt with K = min(rows, columns).
+ * @brief Factors A into U * S * Vh with K = min(rows, columns).
  *
  * The solver owns its workspace and can be reused for inputs of the same
  * type. Check is_valid() before using a result. The factor getters write
  * zeros before the first successful solve and after an unsuccessful solve.
  *
- * @tparam A_Type Dense, diagonal or compiled sparse matrix of float or double.
+ * @tparam A_Type Real or complex dense, diagonal or compiled sparse matrix.
  * @tparam ComputeVectors Set to false to omit U and Vt and their getters.
  * @tparam MaxSweeps Maximum number of cyclic Jacobi sweeps.
- * @tparam WorkT Internal precision. Results use the input element type.
+ * @tparam WorkT Internal component precision. Singular values are real.
  * @tparam Bits Extraction count passed to Base::Math::sqrt_extraction.
  */
 template <typename A_Type, bool ComputeVectors = true,
@@ -83,11 +83,12 @@ public:
   /* Type */
   using Input_Type = typename std::decay<A_Type>::type;
   using Value_Type = typename Input_Type::Value_Type;
+  using Value_Complex_Type = typename Input_Type::Value_Complex_Type;
   using SparseAvailable_Type = typename Input_Type::SparseAvailable_Type;
   static constexpr bool IS_COMPLEX = Input_Type::IS_COMPLEX;
-  static_assert(!IS_COMPLEX && (std::is_same<Value_Type, float>::value ||
-                                std::is_same<Value_Type, double>::value),
-                "SVD requires a real float or double matrix.");
+  static_assert(std::is_same<Value_Type, float>::value ||
+                    std::is_same<Value_Type, double>::value,
+                "SVD requires float or double components.");
 
   static constexpr std::size_t ROWS = Input_Type::ROWS;
   static constexpr std::size_t COLS = Input_Type::COLS;
@@ -97,9 +98,10 @@ public:
   using Decomposition_Type =
       typename LinalgSVD_Operation::Factorization<Input_Type, ComputeVectors,
                                                   MaxSweeps, WorkT, Bits>::Type;
-  using U_Type = Matrix<DefDense, Value_Type, ROWS, K>;
+  using U_Type = Matrix<DefDense, Value_Complex_Type, ROWS, K>;
   using S_Type = Matrix<DefDiag, Value_Type, K>;
-  using Vt_Type = Matrix<DefDense, Value_Type, K, COLS>;
+  using Vt_Type = Matrix<DefDense, Value_Complex_Type, K, COLS>;
+  using Vh_Type = Vt_Type;
   using SingularValues_Type = Matrix<DefDense, Value_Type, K, 1>;
 
   /**
@@ -154,20 +156,35 @@ public:
     return result;
   }
 
-  /** @brief Writes the K right singular vectors into the rows of out. */
+  /** @brief Writes the conjugated right singular vectors into the rows of out.
+   */
   template <bool Enabled = ComputeVectors>
   inline typename std::enable_if<Enabled && ComputeVectors>::type
   get_Vt(Vt_Type &out) const {
     this->SVD_decomposer_.get_Vt(out.matrix);
   }
 
-  /** @brief Returns the K by COLS transpose of the right singular vectors. */
+  /** @brief Returns V^H for complex input and V^T for real input. */
   template <bool Enabled = ComputeVectors>
   inline typename std::enable_if<Enabled && ComputeVectors, Vt_Type>::type
   get_Vt() const {
     Vt_Type result;
     this->get_Vt(result);
     return result;
+  }
+
+  /** @brief Writes the reduced adjoint right factor into existing storage. */
+  template <bool Enabled = ComputeVectors>
+  inline typename std::enable_if<Enabled && ComputeVectors>::type
+  get_Vh(Vh_Type &out) const {
+    this->get_Vt(out);
+  }
+
+  /** @brief Returns the Vh factor of numpy.linalg.svd, also called Vt here. */
+  template <bool Enabled = ComputeVectors>
+  inline typename std::enable_if<Enabled && ComputeVectors, Vh_Type>::type
+  get_Vh() const {
+    return this->get_Vt();
   }
 
   /** @brief Writes all K singular values into an existing column vector. */

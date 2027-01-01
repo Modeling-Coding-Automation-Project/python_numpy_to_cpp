@@ -2,9 +2,9 @@
  * @file base_matrix_eigen_solver.hpp
  * @brief Fixed-budget Hessenberg QR and symmetric Jacobi eigensolvers.
  *
- * The general solvers accept real input. EigenSolverComplex also represents
- * complex conjugate eigenvalue pairs. Inputs must be finite; the caller checks
- * non-finite outputs. iteration_max is the total number of QR sweep slots per
+ * EigenSolverComplex accepts real and complex matrices. The QR kernels use
+ * the library scalar internally and preserve the requested complex output
+ * representation. iteration_max is the total number of QR sweep slots per
  * call, including continue_solving_eigen_values().
  */
 #ifndef BASE_MATRIX_EIGEN_SOLVER_HPP_
@@ -19,6 +19,8 @@
 
 #include <array>
 #include <cstddef>
+#include <limits>
+#include <type_traits>
 #include <vector>
 
 namespace Base {
@@ -40,6 +42,12 @@ constexpr double DEFAULT_RELATIVE_TOLERANCE_EIGEN_SOLVER = 1.0e-6;
 constexpr double DEFAULT_EIGENVECTOR_RELATIVE_TOLERANCE = 4.0e-6;
 constexpr double DEFAULT_EIGENVECTOR_RELATIVE_SHIFT = 3.0e-4;
 constexpr double DEFAULT_INNER_GMRES_RELATIVE_TOLERANCE = 1.0e-3;
+// The explicit complex double solver can resolve smaller residuals.
+constexpr double DEFAULT_COMPLEX_DOUBLE_QR_TOLERANCE = 1.0e-12;
+constexpr double DEFAULT_COMPLEX_DOUBLE_VECTOR_TOLERANCE = 1.0e-10;
+// Switch to the residual minimization step only near the float accuracy limit.
+constexpr std::size_t EIGEN_RESIDUAL_REFINEMENT_START = 3;
+constexpr double EIGEN_RESIDUAL_REFINEMENT_FACTOR = 4.0;
 // Preserve the existing name for the default inverse-iteration shift.
 const double EIGEN_SMALL_VALUE = DEFAULT_EIGENVECTOR_RELATIVE_SHIFT;
 // Number of QR sweeps between deterministic exceptional shifts.
@@ -65,7 +73,10 @@ enum class EigenSolverStatus {
   converged,
   complex_pair,
   inner_failure,
-  zero_vector
+  zero_vector,
+  non_finite_input,
+  range_loss,
+  inconsistent_input
 };
 
 namespace EigenOperation {
@@ -171,91 +182,176 @@ template <typename T> struct Shift<Complex<T>> {
 };
 
 /**
- * @brief Reduces a real matrix to upper Hessenberg form by similarity updates.
+ * @brief Selects the complex result representation without nesting scalars.
  *
- * Householder reflectors are applied directly from both sides without forming
- * dense reflector matrices. The result may use real or complex storage, but
- * the input and the reflectors are real.
- *
- * @tparam S The scalar type of the Hessenberg matrix.
- * @tparam T The real floating-point input type.
- * @tparam M The matrix dimension.
- * @param input The real square matrix to reduce.
- * @param result The destination for the Hessenberg approximation.
- * @param division_min The positive denominator floor for reflector scaling.
+ * @tparam T Real component type for legacy calls, or a complex result type.
  */
-template <typename S, typename T, std::size_t M>
-inline void hessenberg(const Matrix<T, M, M> &input, Matrix<S, M, M> &result,
-                       T division_min) {
+template <typename T>
+using ComplexResult =
+    typename std::conditional<Is_Complex_Type<T>::value, T, Complex<T>>::type;
+
+/**
+ * @brief Computes a high-accuracy reciprocal length for a scaled vector.
+ *
+ * The squared lengths are bounded by twice the dimension after component
+ * scaling. An extra Newton correction keeps unitary drift small across many
+ * sweeps.
+ * @param sum Positive scaled sum of squares.
+ */
+template <typename T> inline T reciprocal_length(T sum) {
+  const T r = Base::Math::rsqrt<T>(sum, T(0));
+  const T e = T(1) - (sum * r) * r;
+  return r + r * (e * (T(0.5) + T(0.375) * e));
+}
+
+/**
+ * @brief Keeps real reflectors and real matrix products for a real input.
+ *
+ * Even with complex QR storage, the initial reduction of a real matrix uses
+ * only real arithmetic for the Householder vector and its squared length.
+ *
+ * @tparam I Scalar type of the input matrix.
+ */
+template <typename I, bool ComplexInput = Is_Complex_Type<I>::value>
+struct Input {
+  using Scalar = I;
+  using Division = Detail::RepeatedDivision<I, true, true>;
+
+  /** @brief Leaves a real input in the original units. */
+  static inline I read(I x, const Division &) { return x; }
+
+  /** @brief Extracts the real column before the first complex QR sweep. */
+  template <typename S> static inline I entry(const S &x) {
+    return Shift<S>::real_part(x);
+  }
+
+  /** @brief Selects the sign that avoids cancellation in the leading entry. */
+  static inline I phase(I x) { return x < I(0) ? I(-1) : I(1); }
+};
+
+/**
+ * @brief Adapts either complex representation to the shared QR and GMRES
+ * kernels, without a separate dense conversion buffer.
+ *
+ * @tparam I Input complex scalar with float or double components.
+ */
+template <typename I> struct Input<I, true> {
+  using T = typename ComplexTraits<I>::Real;
+  using Scalar = Complex<T>;
+  using Division = Detail::RepeatedDivision<T, true, true>;
+
+  /** @brief Reads both components in the working units of the matrix. */
+  static inline Scalar read(const I &x, const Division &divide) {
+    return divide.apply(complex_cast<Scalar>(x));
+  }
+
+  /** @brief Retains both components of each Hessenberg column. */
+  static inline Scalar entry(const Scalar &x) { return x; }
+
+  /**
+   * @brief Returns x / |x|, or +1 for a zero leading entry.
+   *
+   * Scaling before normalization also handles a subnormal first component
+   * in a column dominated by an entry further down.
+   */
+  static inline Scalar phase(const Scalar &x) {
+    const T scale = Numerical::Scalar<Scalar>::component_max(x);
+    if (scale == T(0)) {
+      return Scalar(T(1));
+    }
+    const Scalar z = x / scale;
+    return z * reciprocal_length(Numerical::Scalar<Scalar>::squared_abs(z));
+  }
+};
+
+/**
+ * @brief Reduces a square matrix to upper Hessenberg form by similarity.
+ *
+ * Form v = x + phase(x[0]) * ||x|| * e_1 after scaling each active column.
+ * The unitary Householder reflector H = I - tau * v * v^H is Hermitian.
+ * Left updates use v^H A and right updates use A v. No dense H is stored.
+ *
+ * @tparam S Internal QR scalar type.
+ * @tparam I Scalar type of the input.
+ * @tparam M Matrix dimension.
+ * @param input Real or complex square matrix.
+ * @param result Destination of the upper Hessenberg reduction.
+ * @param division_min Positive denominator floor for the scaled reflector.
+ * @param restore Scale that maps working units back to input units.
+ * @return False if scaling a nonzero input component would erase it.
+ */
+template <typename S, typename I, std::size_t M>
+inline bool hessenberg(const Matrix<I, M, M> &input, Matrix<S, M, M> &result,
+                       typename ComplexTraits<I>::Real division_min,
+                       typename ComplexTraits<I>::Real restore = 1) {
+  using T = typename ComplexTraits<I>::Real;
+  using R = typename Input<I>::Scalar;
+  using Op = Numerical::Scalar<R>;
+  const typename Input<I>::Division divide(restore);
   for (std::size_t j = 0; j < M; ++j) {
     for (std::size_t i = 0; i < M; ++i) {
-      result(i, j) = S(input(i, j));
+      const I &x = input(i, j);
+      const S y = S(Input<I>::read(x, divide));
+      if (Is_Complex_Type<I>::value && restore > T(1) &&
+          ((ComplexTraits<I>::real(x) != T(0) &&
+            ComplexTraits<S>::real(y) == T(0)) ||
+           (ComplexTraits<I>::imag(x) != T(0) &&
+            ComplexTraits<S>::imag(y) == T(0)))) {
+        return false;
+      }
+      result(i, j) = y;
     }
   }
-  Vector<T, M> reflector;
-  for (std::size_t k = 0; k < M; ++k) {
-    if (k + 2 < M) {
-      T scale = static_cast<T>(0);
-      for (std::size_t i = 0; i < M; ++i) {
-        if (i > k) {
-          T candidate = Base::Math::abs(Shift<S>::real_part(result(i, k)));
-          if (candidate > scale) {
-            scale = candidate;
-          }
-        }
-      }
-      if (scale > static_cast<T>(0)) {
-        const Detail::RepeatedDivision<T> divide_by_scale(scale);
-        T sum = static_cast<T>(0);
-        for (std::size_t i = 0; i < M; ++i) {
-          reflector[i] = static_cast<T>(0);
-          if (i > k) {
-            reflector[i] =
-                divide_by_scale.apply(Shift<S>::real_part(result(i, k)));
-            sum += reflector[i] * reflector[i];
-          }
-        }
-        T length = Numerical::normalized_sqrt(sum);
-        T sign = reflector[k + 1] < static_cast<T>(0) ? static_cast<T>(-1)
-                                                      : static_cast<T>(1);
-        reflector[k + 1] += sign * length;
-        T square = static_cast<T>(0);
-        for (std::size_t i = 0; i < M; ++i) {
-          square += reflector[i] * reflector[i];
-        }
-        // The scaled reflector has a nonzero leading component.
-        T tau = static_cast<T>(2) /
-                Base::Utility::avoid_zero_divide(square, division_min);
-        for (std::size_t j = 0; j < M; ++j) {
-          S product = S();
-          for (std::size_t i = 0; i < M; ++i) {
-            product += result(i, j) * reflector[i];
-          }
-          for (std::size_t i = 0; i < M; ++i) {
-            if (i > k) {
-              result(i, j) -= product * (tau * reflector[i]);
-            }
-          }
-        }
-        for (std::size_t i = 0; i < M; ++i) {
-          S product = S();
-          for (std::size_t j = 0; j < M; ++j) {
-            product += result(i, j) * reflector[j];
-          }
-          for (std::size_t j = 0; j < M; ++j) {
-            if (j > k) {
-              result(i, j) -= product * (tau * reflector[j]);
-            }
-          }
-        }
-        for (std::size_t i = 0; i < M; ++i) {
-          if (i > k + 1) {
-            result(i, k) = S();
-          }
-        }
+  Vector<R, M> reflector;
+  for (std::size_t k = 0; k + 2 < M; ++k) {
+    T scale = T(0);
+    for (std::size_t i = k + 1; i < M; ++i) {
+      const T candidate = Op::component_max(Input<I>::entry(result(i, k)));
+      if (candidate > scale) {
+        scale = candidate;
       }
     }
+    if (scale == T(0)) {
+      continue;
+    }
+    const Detail::RepeatedDivision<T, true, true> divide_by_scale(scale);
+    T sum = T(0);
+    for (std::size_t i = k + 1; i < M; ++i) {
+      reflector[i] = divide_by_scale.apply(Input<I>::entry(result(i, k)));
+      sum += Op::squared_abs(reflector[i]);
+    }
+    const T length = Is_Complex_Type<S>::value
+                         ? sum * reciprocal_length(sum)
+                         : Numerical::normalized_sqrt(sum);
+    reflector[k + 1] += Input<I>::phase(reflector[k + 1]) * length;
+    T square = T(0);
+    for (std::size_t i = k + 1; i < M; ++i) {
+      square += Op::squared_abs(reflector[i]);
+    }
+    const T tau = T(2) / Base::Utility::avoid_zero_divide(square, division_min);
+    for (std::size_t j = k; j < M; ++j) {
+      S product = S();
+      for (std::size_t i = k + 1; i < M; ++i) {
+        product += result(i, j) * Op::conjugate(reflector[i]);
+      }
+      for (std::size_t i = k + 1; i < M; ++i) {
+        result(i, j) -= product * (tau * reflector[i]);
+      }
+    }
+    for (std::size_t i = 0; i < M; ++i) {
+      S product = S();
+      for (std::size_t j = k + 1; j < M; ++j) {
+        product += result(i, j) * reflector[j];
+      }
+      for (std::size_t j = k + 1; j < M; ++j) {
+        result(i, j) -= product * (tau * Op::conjugate(reflector[j]));
+      }
+    }
+    for (std::size_t i = k + 2; i < M; ++i) {
+      result(i, k) = S();
+    }
   }
+  return true;
 }
 
 /**
@@ -291,7 +387,7 @@ inline S trailing_shift(const Matrix<S, M, M> &matrix, std::size_t end,
     return S();
   }
 
-  const Detail::RepeatedDivision<T> divide_by_scale(scale);
+  const Detail::RepeatedDivision<T, true, true> divide_by_scale(scale);
   S a = divide_by_scale.apply(matrix(end - 1, end - 1));
   S b = divide_by_scale.apply(matrix(end - 1, end));
   S c = divide_by_scale.apply(matrix(end, end - 1));
@@ -308,6 +404,63 @@ inline S trailing_shift(const Matrix<S, M, M> &matrix, std::size_t end,
               ? first
               : second) *
          scale;
+}
+
+/**
+ * @brief Uses the existing real Givens kernel for real QR sweeps.
+ * @param a First component of the two-row bulge.
+ * @param b Component to eliminate.
+ * @param[out] cosine Real diagonal coefficient.
+ * @param[out] sine Rotation coefficient.
+ */
+template <typename T> inline void qr_rotation(T a, T b, T &cosine, T &sine) {
+  Numerical::givens(a, b, cosine, sine);
+}
+
+/**
+ * @brief Computes unitary Givens coefficients for a complex QR sweep.
+ *
+ * The phase of a is normalized before combining lengths so that a tiny
+ * nonzero first component cannot cause a division by an underflowed norm.
+ * @param a First component of the two-row bulge.
+ * @param b Component to eliminate.
+ * @param[out] cosine Real diagonal coefficient.
+ * @param[out] sine Complex off-diagonal coefficient.
+ */
+template <typename T>
+inline void qr_rotation(const Complex<T> &a, const Complex<T> &b, T &cosine,
+                        Complex<T> &sine) {
+  using Op = Numerical::Scalar<Complex<T>>;
+  const T scale_a = Op::component_max(a);
+  const T scale_b = Op::component_max(b);
+  if (scale_b == T(0)) {
+    cosine = T(1);
+    sine = Complex<T>();
+    return;
+  }
+  const T scale = scale_a > scale_b ? scale_a : scale_b;
+  const Complex<T> y = b / scale;
+  if (scale_a == T(0)) {
+    cosine = T(0);
+    sine = Op::conjugate(y) * reciprocal_length(Op::squared_abs(y));
+  } else {
+    const Complex<T> x = a / scale_a;
+    const T x_square = Op::squared_abs(x);
+    const T r = reciprocal_length(x_square);
+    const T length = (scale_a / scale) * (x_square * r);
+    const T inverse = reciprocal_length(length * length + Op::squared_abs(y));
+    cosine = length * inverse;
+    sine = (x * Op::conjugate(y)) * (r * inverse);
+  }
+  if (std::is_same<T, float>::value) {
+    // Correct the rounded coefficients together. Subtract each square from
+    // one to retain a small defect that a sum rounded to one would hide.
+    const T error = ((T(1) - cosine * cosine) - sine.real * sine.real) -
+                    sine.imag * sine.imag;
+    const T correction = T(0.5) * error;
+    cosine += correction * cosine;
+    sine += sine * correction;
+  }
 }
 
 /**
@@ -333,7 +486,7 @@ inline void implicit_qr_sweep(Matrix<S, M, M> &matrix, std::size_t begin,
       S second = k == begin ? matrix(k + 1, k) : matrix(k + 1, k - 1);
       T cosine;
       S sine;
-      Numerical::givens(first, second, cosine, sine);
+      qr_rotation(first, second, cosine, sine);
       S sine_conjugate = Numerical::Scalar<S>::conjugate(sine);
       for (std::size_t j = 0; j < M; ++j) {
         S upper = matrix(k, j);
@@ -357,25 +510,27 @@ inline void implicit_qr_sweep(Matrix<S, M, M> &matrix, std::size_t begin,
 /**
  * @brief Shares bounded QR and inverse-iteration logic between general solvers.
  *
- * Real input is reduced to Hessenberg form, followed by shifted QR sweeps.
+ * Input is reduced to Hessenberg form, followed by shifted QR sweeps.
  * Eigenvectors use the stored eigenvalue estimates and bounded inner GMRES
  * solves. A completed call may remain unconverged; status and residual getters
  * expose that outcome. Eigenvalues and their vector columns are not sorted.
  *
- * @tparam S The real or complex scalar type used for the results.
- * @tparam T The real floating-point input and tolerance type.
+ * @tparam S Internal scalar used in QR and inverse iteration.
+ * @tparam T The real floating-point component and tolerance type.
+ * @tparam Result Public representation of each eigenvalue and vector entry.
  * @tparam M The positive matrix dimension.
  * @tparam InnerK The fixed inner GMRES capacity, satisfying 1 <= InnerK <= M.
  */
-template <typename S, typename T, std::size_t M, std::size_t InnerK = M>
+template <typename S, typename T, std::size_t M, std::size_t InnerK = M,
+          typename Result = S>
 class Solver {
 public:
   static_assert(M > 0, "An eigensolver requires a nonempty matrix.");
   static_assert(InnerK > 0 && InnerK <= M, "Inner GMRES requires 1 <= K <= M.");
 #ifdef BASE_MATRIX_USE_STD_VECTOR_
-  using EigenValues_Type = std::vector<S>;
+  using EigenValues_Type = std::vector<Result>;
 #else
-  using EigenValues_Type = std::array<S, M>;
+  using EigenValues_Type = std::array<Result, M>;
 #endif
 
   /**
@@ -406,7 +561,8 @@ public:
         _status(EigenSolverStatus::not_started), _values_converged(false),
         _vectors_converged(false), _threshold_adjusted(false),
         _inner_failed(false), _initialized(false), _vectors_initialized(false),
-        _scale(0), _eigenvector_residual(0), _sweeps(0) {
+        _complex_input(false), _scale(0), _restore(1), _eigenvector_residual(0),
+        _sweeps(0) {
 #ifdef BASE_MATRIX_USE_STD_VECTOR_
     this->_eigen_values.resize(M);
 #endif
@@ -421,41 +577,67 @@ public:
   Solver &operator=(Solver &&) = default;
 
   /**
-   * @brief Starts an eigenvalue solve from a real square matrix.
+   * @brief Starts a new eigenvalue solve from a square matrix.
    *
    * Rebuilds the Hessenberg matrix, resets the accumulated sweep count and
    * eigenvector initialization, and runs one iteration_max budget. Use the
    * convergence flag before interpreting the diagonal estimates as converged
    * eigenvalues.
    *
-   * @param matrix The finite real input matrix.
+   * @tparam I Real scalar, or either complex representation for complex QR.
+   * @param matrix Input matrix with the same component precision as the solver.
    */
-  inline void solve_eigen_values(const Matrix<T, M, M> &matrix) {
+  template <typename I>
+  inline void solve_eigen_values(const Matrix<I, M, M> &matrix) {
+    static_assert(std::is_same<typename ComplexTraits<I>::Real, T>::value,
+                  "Input and solver component precisions must agree.");
+    static_assert(!Is_Complex_Type<I>::value || Is_Complex_Type<S>::value,
+                  "Complex input requires EigenSolverComplex.");
     this->_threshold_adjusted = false;
     this->_validate_threshold();
-    this->_scale = static_cast<T>(0);
+    this->_complex_input = Is_Complex_Type<I>::value;
+    this->_scale = T(0);
+    this->_restore = T(1);
+    this->_sweeps = 0;
+    this->_vectors_converged = false;
+    this->_vectors_initialized = false;
+    this->_inner_failed = false;
+    this->_eigenvector_residual = T(0);
     for (std::size_t j = 0; j < M; ++j) {
       for (std::size_t i = 0; i < M; ++i) {
-        T candidate = Base::Math::abs(matrix(i, j));
+        const I &x = matrix(i, j);
+        if (!finite_scalar(x)) {
+          this->_reject(EigenSolverStatus::non_finite_input);
+          return;
+        }
+        const T candidate =
+            Numerical::Scalar<S>::component_max(complex_cast<S>(x));
         if (candidate > this->_scale) {
           this->_scale = candidate;
         }
       }
     }
-    hessenberg(matrix, this->Hessen_, this->division_min);
+    // A common scale bounds both QR and inverse iteration, and keeps the
+    // perturbation relative even when the input lies below division_min.
+    if (Is_Complex_Type<I>::value && this->_scale != T(0)) {
+      this->_restore = this->_scale;
+      this->_scale = T(1);
+    }
+    if (!hessenberg(matrix, this->Hessen_, this->division_min,
+                    this->_restore)) {
+      this->_reject(EigenSolverStatus::range_loss);
+      return;
+    }
     this->_initialized = true;
     this->_values_converged = false;
-    this->_vectors_converged = false;
-    this->_vectors_initialized = false;
     this->_status = EigenSolverStatus::not_converged;
-    this->_sweeps = 0;
     this->continue_solving_eigen_values();
   }
 
   /**
    * @brief Spends another QR budget on the stored Hessenberg matrix.
    *
-   * Processes iteration_max sweep slots, skipping work after deflation or an
+   * Processes up to iteration_max sweep slots, stopping after deflation or an
    * unsupported real complex pair. The current diagonal is then copied to the
    * eigenvalue estimates. Does nothing before solve_eigen_values initializes
    * the matrix.
@@ -467,25 +649,26 @@ public:
         std::size_t begin = 0;
         std::size_t end = 0;
         bool active = this->_find_active_block(begin, end);
-        if (active && this->_status != EigenSolverStatus::complex_pair) {
-          bool complex_pair = false;
-          S shift = trailing_shift(this->Hessen_, end, complex_pair);
-          if (complex_pair && end == begin + 1) {
-            this->_status = EigenSolverStatus::complex_pair;
-          } else {
-            // A real trailing pair in a larger real block can be complex;
-            // its real part is a valid real shift, but is not an eigenvalue.
-            // A deterministic exceptional shift breaks zero-shift cycles
-            // (for example, a cyclic permutation / companion matrix).
-            if ((this->_sweeps + 1) % EIGEN_EXCEPTIONAL_SHIFT_PERIOD == 0) {
-              T offset =
-                  Numerical::Scalar<S>::magnitude(this->Hessen_(end, end - 1));
-              shift = this->Hessen_(end, end) + offset;
-            }
-            implicit_qr_sweep(this->Hessen_, begin, end, shift);
-            ++this->_sweeps;
-          }
+        if (!active || this->_status == EigenSolverStatus::complex_pair) {
+          break;
         }
+        bool complex_pair = false;
+        S shift = trailing_shift(this->Hessen_, end, complex_pair);
+        if (complex_pair && end == begin + 1) {
+          this->_status = EigenSolverStatus::complex_pair;
+          break;
+        }
+        // A real trailing pair in a larger real block can be complex;
+        // its real part is a valid real shift, but is not an eigenvalue.
+        // A deterministic exceptional shift breaks zero-shift cycles
+        // (for example, a cyclic permutation / companion matrix).
+        if ((this->_sweeps + 1) % EIGEN_EXCEPTIONAL_SHIFT_PERIOD == 0) {
+          T offset =
+              Numerical::Scalar<S>::magnitude(this->Hessen_(end, end - 1));
+          shift = this->Hessen_(end, end) + offset;
+        }
+        implicit_qr_sweep(this->Hessen_, begin, end, shift);
+        ++this->_sweeps;
       }
       std::size_t begin = 0;
       std::size_t end = 0;
@@ -493,8 +676,24 @@ public:
       if (this->_values_converged) {
         this->_status = EigenSolverStatus::converged;
       }
+      const T limit = (std::numeric_limits<T>::max)();
+      const T max_component =
+          this->_restore > T(1) ? limit / this->_restore : limit;
       for (std::size_t i = 0; i < M; ++i) {
-        this->_eigen_values[i] = this->Hessen_(i, i);
+        const S &value = this->Hessen_(i, i);
+        if (!finite_scalar(value) ||
+            Numerical::Scalar<S>::component_max(value) > max_component) {
+          this->_reject(EigenSolverStatus::range_loss);
+          return;
+        }
+        const S restored = value * this->_restore;
+        if (!finite_scalar(restored) ||
+            (Numerical::Scalar<S>::component_max(value) != T(0) &&
+             Numerical::Scalar<S>::component_max(restored) == T(0))) {
+          this->_reject(EigenSolverStatus::range_loss);
+          return;
+        }
+        this->_eigen_values[i] = complex_cast<Result>(restored);
       }
     }
   }
@@ -507,9 +706,20 @@ public:
    * vector directions. Zero candidates and inner GMRES breakdown are reported
    * through status flags; a returned direction does not guarantee convergence.
    *
-   * @param matrix The real matrix corresponding to the stored eigenvalues.
+   * @param matrix The same matrix used to obtain the stored eigenvalues.
    */
-  inline void solve_eigen_vectors(const Matrix<T, M, M> &matrix) {
+  template <typename I>
+  inline void solve_eigen_vectors(const Matrix<I, M, M> &matrix) {
+    static_assert(std::is_same<typename ComplexTraits<I>::Real, T>::value,
+                  "Input and solver component precisions must agree.");
+    if (!this->_initialized) {
+      return;
+    }
+    if (this->_complex_input != Is_Complex_Type<I>::value) {
+      this->_reject(EigenSolverStatus::inconsistent_input);
+      return;
+    }
+    const typename Input<I>::Division divide(this->_restore);
     this->_validate_threshold();
     this->_vectors_converged = this->_values_converged;
     if (this->_values_converged) {
@@ -529,15 +739,21 @@ public:
       Matrix<S, M, M> shifted;
       for (std::size_t j = 0; j < M; ++j) {
         for (std::size_t i = 0; i < M; ++i) {
-          shifted(i, j) = S(matrix(i, j));
+          const I &x = matrix(i, j);
+          if (k == 0 && !finite_scalar(x)) {
+            this->_reject(EigenSolverStatus::non_finite_input);
+            return;
+          }
+          shifted(i, j) = S(Input<I>::read(x, divide));
         }
-        shifted(j, j) -= this->_eigen_values[k] + perturbation;
+        shifted(j, j) -= this->Hessen_(k, k) + perturbation;
       }
       Vector<S, M> vector;
       // Distinct deterministic starting vectors avoid a shared zero projection.
       for (std::size_t i = 0; i < M; ++i) {
-        vector[i] = this->_vectors_initialized ? this->_eigen_vectors(i, k)
-                                               : S(static_cast<T>(1));
+        vector[i] = this->_vectors_initialized
+                        ? complex_cast<S>(this->_eigen_vectors(i, k))
+                        : S(static_cast<T>(1));
       }
       if (!this->_vectors_initialized) {
         vector[k] += static_cast<T>(1);
@@ -555,44 +771,92 @@ public:
           this->gmres_k_decay_rate > static_cast<T>(0)
               ? this->gmres_k_decay_rate
               : static_cast<T>(DEFAULT_INNER_GMRES_RELATIVE_TOLERANCE);
-      bool active = this->_values_converged;
+      // Refine the direction using the residual r = (A - lambda I) v.
+      // For B = A - (lambda + delta) I, v - B^-1 r = -delta B^-1 v.
+      // This is the same inverse iteration up to a scalar, but its inner
+      // solve now targets a decreasing residual rather than an O(1) vector.
+      constexpr bool refine = Is_Complex_Type<S>::value;
       bool converged = false;
+      Vector<S, M> rhs;
+      T residual = T(0);
       for (std::size_t iteration = 0;
-           iteration < this->iteration_max_for_eigen_vector; ++iteration) {
-        if (active) {
+           iteration < this->iteration_max_for_eigen_vector &&
+           this->_values_converged;
+           ++iteration) {
+        Vector<S, M> candidate;
+        // In single precision eigenvalue roundoff can limit inverse
+        // iteration. Spend the remaining budget reducing the true residual.
+        if (Is_Complex_Type<I>::value && std::is_same<T, float>::value &&
+            iteration >= EIGEN_RESIDUAL_REFINEMENT_START &&
+            residual < T(EIGEN_RESIDUAL_REFINEMENT_FACTOR) *
+                           this->eigenvector_tolerance) {
+          if (!_reduce_residual(shifted, perturbation, vector, rhs,
+                                candidate)) {
+            break;
+          }
+        } else {
           Vector<S, M> initial;
-          Vector<S, M> candidate = inner.solve(shifted, vector, initial);
-          const T candidate_length = Numerical::norm(candidate);
-          if (candidate_length <= this->division_min) {
-            active = false;
-            this->_status = EigenSolverStatus::zero_vector;
-          } else {
-            const Detail::RepeatedDivision<T> divide_by_length(
-                candidate_length);
+          const bool correct = refine && iteration != 0;
+          const Vector<S, M> &source = correct ? rhs : vector;
+          candidate = inner.solve(shifted, source, initial);
+          // A Krylov breakdown can still leave a useful approximation.
+          // Charge one restart from that point to the existing outer budget.
+          if (refine && inner.has_breakdown() && !inner.is_converged() &&
+              iteration + 1 < this->iteration_max_for_eigen_vector) {
+            candidate = inner.solve(shifted, source, candidate);
+            ++iteration;
+          }
+          if (inner.has_breakdown() && !inner.is_converged()) {
+            this->_inner_failed = true;
+          }
+          if (correct) {
             for (std::size_t i = 0; i < M; ++i) {
-              vector[i] = divide_by_length.apply(candidate[i]);
-            }
-            T residual = divide_by_scale.apply(
-                this->_vector_residual(matrix, vector, this->_eigen_values[k]));
-            converged = residual <= this->eigenvector_tolerance;
-            if (converged) {
-              active = false;
-            }
-            if (inner.has_breakdown() && !inner.is_converged()) {
-              this->_inner_failed = true;
-              // Preserve the computed direction but never report inner success.
+              candidate[i] = vector[i] - candidate[i];
             }
           }
         }
+        const T candidate_length = Numerical::norm(candidate);
+        if (!finite_scalar(candidate_length)) {
+          this->_reject(EigenSolverStatus::range_loss);
+          return;
+        }
+        if (candidate_length <= this->division_min) {
+          this->_status = EigenSolverStatus::zero_vector;
+          break;
+        }
+        const Detail::RepeatedDivision<T> divide_by_length(candidate_length);
+        for (std::size_t i = 0; i < M; ++i) {
+          vector[i] = divide_by_length.apply(candidate[i]);
+        }
+        rhs =
+            this->_vector_residual(matrix, vector, this->Hessen_(k, k), divide);
+        residual = divide_by_scale.apply(Numerical::norm(rhs));
+        if (residual <= this->eigenvector_tolerance) {
+          converged = true;
+          break;
+        }
       }
-      T residual = divide_by_scale.apply(
-          this->_vector_residual(matrix, vector, this->_eigen_values[k]));
+      if (!converged) {
+        rhs =
+            this->_vector_residual(matrix, vector, this->Hessen_(k, k), divide);
+        residual = divide_by_scale.apply(Numerical::norm(rhs));
+      }
       if (residual > this->_eigenvector_residual) {
         this->_eigenvector_residual = residual;
       }
       this->_vectors_converged = this->_vectors_converged && converged;
+      // The length used in the inner solver is approximate. Correct the
+      // final normalization once, after the last GMRES iteration.
+      T factor = T(1);
+      if (refine && std::is_same<T, double>::value) {
+        T square = T(0);
+        for (std::size_t i = 0; i < M; ++i) {
+          square += Numerical::Scalar<S>::squared_abs(vector[i]);
+        }
+        factor = square == T(0) ? T(1) : reciprocal_length(square);
+      }
       for (std::size_t i = 0; i < M; ++i) {
-        this->_eigen_vectors(i, k) = vector[i];
+        this->_eigen_vectors(i, k) = complex_cast<Result>(vector[i] * factor);
       }
     }
     this->_vectors_initialized = true;
@@ -609,9 +873,10 @@ public:
 
   /**
    * @brief Starts the eigenvalue solve and then computes eigenvector estimates.
-   * @param matrix The finite real input matrix for both solve stages.
+   * @param matrix Input matrix for both solve stages.
    */
-  inline void solve_eigen_values_and_vectors(const Matrix<T, M, M> &matrix) {
+  template <typename I>
+  inline void solve_eigen_values_and_vectors(const Matrix<I, M, M> &matrix) {
     this->solve_eigen_values(matrix);
     this->solve_eigen_vectors(matrix);
   }
@@ -627,14 +892,22 @@ public:
    * @brief Copies the current eigenvector estimates.
    * @return A matrix whose columns correspond to the stored eigenvalues.
    */
-  inline Matrix<S, M, M> get_eigen_vectors() const {
+  inline Matrix<Result, M, M> get_eigen_vectors() const {
     return this->_eigen_vectors;
   }
   /**
    * @brief Copies the Hessenberg matrix at the current QR stage.
    * @return The stored matrix after reduction and any completed sweeps.
    */
-  inline Matrix<S, M, M> get_hessenberg() const { return this->Hessen_; }
+  inline Matrix<Result, M, M> get_hessenberg() const {
+    Matrix<Result, M, M> h;
+    for (std::size_t j = 0; j < M; ++j) {
+      for (std::size_t i = 0; i < M; ++i) {
+        h(i, j) = complex_cast<Result>(this->Hessen_(i, j) * this->_restore);
+      }
+    }
+    return h;
+  }
   /**
    * @brief Retrieves the status of the latest solve stage.
    * @return The stored eigenvalue or eigenvector status.
@@ -732,17 +1005,27 @@ public:
    *
    * This diagnostic returns A*V-V*D without modifying convergence flags.
    *
-   * @param matrix The real input matrix associated with the stored estimates.
+   * @param matrix The input matrix associated with the stored estimates.
    * @return A matrix whose j-th column is A*v_j-lambda_j*v_j.
    */
-  inline Matrix<S, M, M> check_validity(const Matrix<T, M, M> &matrix) const {
-    Matrix<S, M, M> result;
+  template <typename I>
+  inline Matrix<Result, M, M>
+  check_validity(const Matrix<I, M, M> &matrix) const {
+    Matrix<Result, M, M> result;
+    if (!this->_initialized) {
+      return result;
+    }
+    const typename Input<I>::Division divide(this->_restore);
     for (std::size_t j = 0; j < M; ++j) {
       for (std::size_t i = 0; i < M; ++i) {
+        S residual = S();
         for (std::size_t k = 0; k < M; ++k) {
-          result(i, j) += this->_eigen_vectors(k, j) * matrix(i, k);
+          residual += complex_cast<S>(this->_eigen_vectors(k, j)) *
+                      Input<I>::read(matrix(i, k), divide);
         }
-        result(i, j) -= this->_eigen_vectors(i, j) * this->_eigen_values[j];
+        residual -=
+            complex_cast<S>(this->_eigen_vectors(i, j)) * this->Hessen_(j, j);
+        result(i, j) = complex_cast<Result>(residual * this->_restore);
       }
     }
     return result;
@@ -763,7 +1046,7 @@ public:
 protected:
   Matrix<S, M, M> Hessen_;
   EigenValues_Type _eigen_values;
-  Matrix<S, M, M> _eigen_vectors;
+  Matrix<Result, M, M> _eigen_vectors;
   EigenSolverStatus _status;
   bool _values_converged;
   bool _vectors_converged;
@@ -771,15 +1054,33 @@ protected:
   bool _inner_failed;
   bool _initialized;
   bool _vectors_initialized;
+  bool _complex_input;
   T _scale;
+  T _restore;
   T _eigenvector_residual;
   std::size_t _sweeps;
+
+  /** @brief Makes a failed solve non-resumable and clears obsolete results. */
+  inline void _reject(EigenSolverStatus status) {
+    this->_initialized = false;
+    this->_values_converged = false;
+    this->_vectors_converged = false;
+    this->_status = status;
+    for (std::size_t j = 0; j < M; ++j) {
+      this->_eigen_values[j] = Result();
+      for (std::size_t i = 0; i < M; ++i) {
+        this->Hessen_(i, j) = S();
+        this->_eigen_vectors(i, j) = Result();
+      }
+    }
+  }
 
   /**
    * @brief Replaces a nonpositive denominator threshold and records correction.
    */
   inline void _validate_threshold() {
-    if (this->division_min <= static_cast<T>(0)) {
+    if (!finite_scalar(this->division_min) ||
+        this->division_min <= static_cast<T>(0)) {
       this->division_min = static_cast<T>(DEFAULT_DIVISION_MIN_EIGEN_SOLVER);
       this->_threshold_adjusted = true;
     }
@@ -798,7 +1099,7 @@ protected:
    */
   inline bool _find_active_block(std::size_t &begin, std::size_t &end) {
     T absolute = this->absolute_tolerance > static_cast<T>(0)
-                     ? this->absolute_tolerance
+                     ? this->absolute_tolerance / this->_restore
                      : static_cast<T>(0);
     T relative = this->relative_tolerance > static_cast<T>(0)
                      ? this->relative_tolerance
@@ -807,7 +1108,9 @@ protected:
       T local_scale =
           Numerical::Scalar<S>::magnitude(this->Hessen_(i - 1, i - 1)) +
           Numerical::Scalar<S>::magnitude(this->Hessen_(i, i));
-      if (local_scale == static_cast<T>(0)) {
+      // Align complex deflation with the scale used to test right vectors.
+      if (local_scale == static_cast<T>(0) ||
+          (Is_Complex_Type<S>::value && local_scale > this->_scale)) {
         local_scale = this->_scale;
       }
       if (Numerical::Scalar<S>::magnitude(this->Hessen_(i, i - 1)) <=
@@ -835,23 +1138,72 @@ protected:
   }
 
   /**
+   * @brief Moves along the negative residual gradient for a stalled column.
+   *
+   * With F = A - lambda I and r = F v, form g = F^H r and choose
+   * alpha = ||g||^2 / ||F g||^2. This minimizes ||F(v - alpha g)|| before
+   * normalization and keeps the published eigenvalue unchanged. Two matrix
+   * products reuse the shifted system and the existing candidate vector.
+   *
+   * @param shifted F - delta I from inverse iteration.
+   * @param delta Perturbation used to form the shifted system.
+   * @param v Current unit vector.
+   * @param r Current residual in working units.
+   * @param[out] candidate Unnormalized update.
+   * @return False if the search direction is too small to use.
+   */
+  static inline bool _reduce_residual(const Matrix<S, M, M> &shifted, T delta,
+                                      const Vector<S, M> &v,
+                                      const Vector<S, M> &r,
+                                      Vector<S, M> &candidate) {
+    using Op = Numerical::Scalar<S>;
+    T square_g = T(0), square_fg = T(0);
+    for (std::size_t i = 0; i < M; ++i) {
+      S g = r[i] * delta;
+      for (std::size_t j = 0; j < M; ++j) {
+        g += Op::conjugate(shifted(j, i)) * r[j];
+      }
+      candidate[i] = g;
+      square_g += Op::squared_abs(g);
+    }
+    for (std::size_t i = 0; i < M; ++i) {
+      S fg = candidate[i] * delta;
+      for (std::size_t j = 0; j < M; ++j) {
+        fg += shifted(i, j) * candidate[j];
+      }
+      square_fg += Op::squared_abs(fg);
+    }
+    if (!(square_fg > square_g * std::numeric_limits<T>::epsilon())) {
+      return false;
+    }
+    const T alpha = square_g / square_fg;
+    for (std::size_t i = 0; i < M; ++i) {
+      candidate[i] = v[i] - candidate[i] * alpha;
+    }
+    return true;
+  }
+
+  /**
    * @brief Evaluates an eigenpair residual before input-scale normalization.
-   * @param matrix The real matrix whose eigenpair is being checked.
+   * @param matrix The matrix whose eigenpair is being checked.
    * @param vector The eigenvector estimate.
    * @param value The corresponding eigenvalue estimate.
-   * @return The scaled-norm implementation's estimate of
-   * ||A*vector-value*vector||.
+   * @param divide Converts input entries to the working scale.
+   * @return The residual A*v - lambda*v in working units.
    */
-  inline T _vector_residual(const Matrix<T, M, M> &matrix,
-                            const Vector<S, M> &vector, const S &value) const {
+  template <typename I>
+  inline Vector<S, M>
+  _vector_residual(const Matrix<I, M, M> &matrix, const Vector<S, M> &vector,
+                   const S &value,
+                   const typename Input<I>::Division &divide) const {
     Vector<S, M> residual;
     for (std::size_t i = 0; i < M; ++i) {
       for (std::size_t j = 0; j < M; ++j) {
-        residual[i] += vector[j] * matrix(i, j);
+        residual[i] += vector[j] * Input<I>::read(matrix(i, j), divide);
       }
       residual[i] -= vector[i] * value;
     }
-    return Numerical::norm(residual);
+    return residual;
   }
 };
 
@@ -882,20 +1234,37 @@ public:
 };
 
 /**
- * @brief Computes complex eigenpairs of a real matrix with bounded iteration.
+ * @brief Computes complex eigenpairs of a real or complex square matrix.
  *
- * Complex storage represents conjugate eigenvalue pairs and the corresponding
- * inverse-iteration vector estimates. The input matrix remains real.
+ * Both complex representations use the same Householder, shifted QR and
+ * inverse-iteration kernels. Conversion takes place at the input/output
+ * boundaries without an auxiliary dense matrix.
  *
- * @tparam T The real floating-point input and component type.
+ * @tparam T Complex<TReal> or std::complex<TReal> for matching output.
+ * Passing a real TReal retains the original Complex<TReal> result.
  * @tparam M The positive matrix dimension.
  * @tparam InnerK The fixed inner GMRES capacity, satisfying 1 <= InnerK <= M.
  */
 template <typename T, std::size_t M, std::size_t InnerK = M>
 class EigenSolverComplex
-    : public EigenOperation::Solver<Complex<T>, T, M, InnerK> {
+    : public EigenOperation::Solver<Complex<typename ComplexTraits<T>::Real>,
+                                    typename ComplexTraits<T>::Real, M, InnerK,
+                                    EigenOperation::ComplexResult<T>> {
 public:
-  EigenSolverComplex() = default;
+  /**
+   * @brief Selects tighter stopping criteria for explicit double complex
+   * output. The legacy real component template retains its original budgets.
+   */
+  EigenSolverComplex() {
+    if (Is_Complex_Type<T>::value &&
+        std::is_same<typename ComplexTraits<T>::Real, double>::value) {
+      this->relative_tolerance = static_cast<typename ComplexTraits<T>::Real>(
+          DEFAULT_COMPLEX_DOUBLE_QR_TOLERANCE);
+      this->eigenvector_tolerance =
+          static_cast<typename ComplexTraits<T>::Real>(
+              DEFAULT_COMPLEX_DOUBLE_VECTOR_TOLERANCE);
+    }
+  }
 
   /* Copy Constructor */
   EigenSolverComplex(const EigenSolverComplex &) = default;

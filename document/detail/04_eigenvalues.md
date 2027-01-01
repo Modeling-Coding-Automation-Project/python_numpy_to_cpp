@@ -1,6 +1,6 @@
 # 固有値の計算
 
-行列 $A$ を掛けると自分自身の定数倍になるベクトル $v\ne 0$ を、固有ベクトルと呼びます。$Av=\lambda v$ を満たす倍率 $\lambda$ が固有値です。このライブラリでは、有限の実数（`float` または `double`）を要素とする正方行列を入力し、行列の型と選んだソルバに応じて次の方法で固有値を求めます。
+行列 $A$ を掛けると自分自身の定数倍になるベクトル $v\ne 0$ を、固有ベクトルと呼びます。$Av=\lambda v$ を満たす倍率 $\lambda$ が固有値です。実数または複素数の正方行列を入力し、行列の型と選んだソルバに応じて次の方法で固有値を求めます。
 
 | 入力と入口 | 固有値の求め方 |
 | --- | --- |
@@ -9,15 +9,17 @@
 | 対角行列型の同じファクトリ | 対角成分を元の順に取り出す |
 | 実対称行列に `Base::Matrix::EigenSolverSymmetric` を直接使う場合 | 巡回 Jacobi 法で対角化する |
 
-`EigReal` は実数の固有値を、`Eig` は複素共役の対を含む固有値を扱います。どちらの `get_eigen_values()` も、得た順に並べた列ベクトルを返します。
+`make_LinalgSolverEigReal` は実行列の実固有値を扱います。`make_LinalgSolverEig` は実行列と複素行列を受け取り、複素数で固有値を返します。複素行列では、固有値が共役の対になるとは限りません。どちらの `get_eigen_values()` も、得た順に並べた列ベクトルを返します。
 
-## 一般の実行列をシフト付き QR 法で解く
+`T` を `float` または `double` とすると、複素入力では `PythonNumpy::Complex<T>` と `std::complex<T>` のどちらも既定で入力と同じ表現を使います。実数入力では既定が `PythonNumpy::Complex<T>`、`make_LinalgSolverEig<decltype(A), std::complex<T>>()` と指定すると標準型です。[複素行列の使い方](../04_linear_algebra_samples.md#複素行列を入力する場合)
+
+## 一般の正方行列をシフト付き QR 法で解く
 
 相似変換 $H=Q^{\ast} A Q$ は固有値を保ちます。ここで $Q$ はユニタリ行列で、$Q^{\ast}$ は共役転置（実数では転置）です。この性質を使い、固有値を読み取りやすい上三角行列へ少しずつ変形します。
 
 ```mermaid
 flowchart TD
-    A["実正方行列 A"] --> H["上 Hessenberg 形に変換"]
+    A["正方行列 A"] --> H["上 Hessenberg 形に変換"]
     H --> D["小さい副対角成分をゼロにする"]
     D --> C{"副対角成分はすべてゼロか"}
     C -->|はい| V["対角成分から固有値を得る"]
@@ -29,6 +31,15 @@ flowchart TD
 ### 1. 上 Hessenberg 形にする
 
 Householder 反射を左右から掛け、対角の一つ下（副対角）より下をゼロにします。この形なら次の QR 反復では、隣り合う行と列を順に回転させるだけで形を保てます。
+
+複素入力では実部・虚部の最大絶対値で行列を縮尺し、最後に固有値だけを元の単位に戻します。消去対象の列を $x$ とし、先頭成分の位相を $\alpha=x_0/|x_0|$（ゼロなら $1$）とします。反射に使うベクトルと行列は次式です。
+
+```math
+v=x+\alpha\lVert x\rVert_2 e_0,\qquad
+H=I-\frac{2vv^{\mathsf H}}{v^{\mathsf H}v}.
+```
+
+ゼロ列なら反射を省きます。$H$ を格納せず、左からの更新では $v^{\mathsf H}A$、右からの更新では $Av$ を求めます。後続の Givens 回転も共役を使って左右の変換を対応させます。単精度の複素 QR では、丸めで生じた $e=1-c^2-|s|^2$ を使って係数 $c,s$ の両方を $1+e/2$ 倍し、回転を重ねたときの長さのずれを抑えます。
 
 ### 2. 最下部の未収束ブロックでシフトを選ぶ
 
@@ -57,7 +68,7 @@ H_k-\mu I=QR,\qquad H_{k+1}=RQ+\mu I=Q^{\ast}H_kQ
 s_i=\lvert h_{i-1,i-1}\rvert+\lvert h_{i,i}\rvert
 ```
 
-隣り合う対角成分が両方ゼロのときは、$s_i$ に入力の最大絶対成分 $\max_{p,q}\lvert a_{p,q}\rvert$ を使います。既定値は $\tau_{\mathrm{abs}}=0$、$\tau_{\mathrm{rel}}=10^{-6}$ です。すべての副対角成分を切り離せたとき、対角成分が収束した固有値です。
+隣り合う対角成分が両方ゼロのときは、$s_i$ に入力の最大絶対成分を使います。複素 QR では $s_i$ がこの値を超えたときも同じ値を使います。既定の絶対許容誤差は 0 です。相対許容誤差は倍精度の複素入力または `std::complex<double>` 出力で $10^{-12}$、単精度および従来の実数入力・既定出力では $10^{-6}$ です。すべての副対角成分を切り離せたとき、対角成分が収束した固有値です。
 
 ### 実数ソルバと複素数ソルバを選ぶ例
 
@@ -78,6 +89,8 @@ auto values = solver.get_eigen_values();  // 各行に 1 個の複素固有値
 ```
 
 `solve_eigen_values(A)` は $n$ 次行列に対して既定で最大 $10n$ スイープ分を計算します。`continue_solving_eigen_values()` は保存済みの Hessenberg 行列からもう一度その回数分だけ進めます。収束状態をプログラムで調べる場合、下位の `Base::Matrix::EigenSolverReal` / `EigenSolverComplex` には `eigen_values_converged()`、`get_status()`、実際に行った累積スイープ数を返す `get_sweep_count()` があります。
+
+`make_LinalgSolverEig` の公開 API でも `eigen_values_converged()`、`eigen_vectors_converged()`、`get_status()` を確認できます。非有限入力は `non_finite_input`、表現範囲の問題は `range_loss` で報告します。未収束の推定値を確定値として使わないでください。[複素固有値のテスト](../../test_vs/check_complex_eigen.hpp)
 
 ## 実対称行列を巡回 Jacobi 法で解く
 
