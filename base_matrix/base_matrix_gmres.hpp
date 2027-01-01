@@ -26,7 +26,8 @@ namespace Base {
 namespace Matrix {
 
 // Full dense real solves in the inverse wrappers use the single-cycle fast
-// path by default. Set true for scaled Arnoldi norms and relative breakdown.
+// path by default. Set true to use scaled norms throughout Arnoldi.
+// Both paths use the same relative breakdown threshold.
 constexpr bool BASE_MATRIX_INVERSE_KEEP_PRECISION = false;
 
 // Default work budget and convergence thresholds for GMRES.
@@ -3201,6 +3202,12 @@ gmres_k_fast(const Matrix<T, N, N> &matrix, const Vector<T, N> &rhs,
   std::size_t used = 0;
   for (std::size_t column = 0; column < N; ++column) {
     Vector<T, N> work = matrix * basis[column];
+    // Measure A*q before Gram-Schmidt overwrites it. The final column
+    // cannot generate another basis vector, so it needs no breakdown test.
+    const T breakdown_limit =
+        column + 1 < N ? static_cast<T>(GMRES_BREAKDOWN_RELATIVE_TOLERANCE) *
+                             Numerical::norm(work)
+                       : zero;
     T *h = triangular_column(column);
     for (std::size_t j = 0; j <= column; ++j) {
       h[j] = basis[j].dot(work) / basis_squared[j];
@@ -3212,22 +3219,10 @@ gmres_k_fast(const Matrix<T, N, N> &matrix, const Vector<T, N> &rhs,
     // Use the same reciprocal for the subdiagonal and the next direction.
     // If the raw sum is out of range, scale the vector before taking its norm.
     const T work_square = work.dot(work);
-    T subdiagonal;
-    if (fast_rsqrt_in_range(work_square)) {
-      const T inverse = fast_inverse_sqrt(work_square);
-      subdiagonal = work_square * inverse;
-      if (column + 1 < N) {
-        basis[column + 1] = work * inverse;
-      }
-    } else {
-      subdiagonal = Numerical::norm(work);
-      if (column + 1 < N && subdiagonal > zero) {
-        basis[column + 1] = fast_normalize(work, subdiagonal);
-      }
-    }
-    if (column + 1 < N && subdiagonal > zero) {
-      basis_squared[column + 1] = basis[column + 1].dot(basis[column + 1]);
-    }
+    const bool use_rsqrt = fast_rsqrt_in_range(work_square);
+    const T work_inverse = use_rsqrt ? fast_inverse_sqrt(work_square) : zero;
+    const T subdiagonal =
+        use_rsqrt ? work_square * work_inverse : Numerical::norm(work);
 
     for (std::size_t j = 0; j < column; ++j) {
       const T upper = h[j];
@@ -3248,10 +3243,15 @@ gmres_k_fast(const Matrix<T, N, N> &matrix, const Vector<T, N> &rhs,
     transformed_rhs[column] = cosine[column] * residual_estimate;
     residual_estimate *= -sine[column];
     used = column + 1;
-    if (!(subdiagonal > zero) ||
+    // Retain this rotation for back substitution, but never normalize
+    // roundoff into a new direction, even with zero residual tolerance.
+    if (used == N || !(subdiagonal > breakdown_limit) ||
         Base::Math::abs(residual_estimate) <= tolerance) {
       break;
     }
+    basis[used] =
+        use_rsqrt ? work * work_inverse : fast_normalize(work, subdiagonal);
+    basis_squared[used] = basis[used].dot(basis[used]);
   }
 
   for (std::size_t row = used; row-- > 0;) {

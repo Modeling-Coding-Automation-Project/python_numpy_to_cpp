@@ -845,6 +845,37 @@ void CheckBaseMatrix<T>::check_compiled_sparse_lu(void) {
     tester.throw_error_if_test_failed();
 }
 
+/** @brief Checks the first innovation covariance of the two-wheel vehicle EKF. */
+inline void check_gmres_ekf_inverse() {
+    using namespace Base::Matrix;
+    MCAPTester<double> tester;
+
+    // Preserve the rounded inputs. The independent blocks have orders two and three.
+    Matrix<double, 5, 5> a;
+    a(0, 0) = a(2, 2) = 3.0000999999999998;
+    a(1, 1) = 3.0000249999999999;
+    a(3, 3) = 2.2334982400000003;
+    a(4, 4) = 3.0;
+    a(0, 4) = a(4, 0) = 0.01;
+    a(1, 2) = a(2, 1) = 0.005;
+    a(2, 3) = a(3, 2) = 0.0048320000000000004;
+
+    const auto result = gmres_k_matrix_inv(a, 0.0, 1.0e-23, Matrix<double, 5, 5>());
+    const auto product = a * std::get<0>(result);
+    for (std::size_t j = 0; j < 5; ++j) {
+        tester.expect_near(std::get<1>(result)[j], 0.0, 1.0e-13,
+            "Each EKF inverse column has a small true residual.");
+        const std::size_t block_size = (j == 0 || j == 4) ? 2 : 3;
+        tester.expect_near(std::get<2>(result)[j] <= block_size, true, 0.0,
+            "GMRES stops when the current block has no independent direction left.");
+        for (std::size_t i = 0; i < 5; ++i) {
+            tester.expect_near(product(i, j), i == j ? 1.0 : 0.0, 1.0e-13,
+                "GMRES must retain all columns of the EKF inverse.");
+        }
+    }
+    tester.throw_error_if_test_failed();
+}
+
 template <typename T>
 void CheckBaseMatrix<T>::check_gmres_k_and_inverse(void) {
     using namespace Base::Matrix;
@@ -889,6 +920,24 @@ void CheckBaseMatrix<T>::check_gmres_k_and_inverse(void) {
         "GMRES retains an initial guess within the relative RHS tolerance.");
     tester.expect_near(T(std::get<2>(warm)), T(0), T(0),
         "GMRES skips Arnoldi when the initial residual meets tolerance.");
+
+    // With zero residual tolerance, only the relative Arnoldi test can stop
+    // after one step. Scaling A must not change that decision.
+    const Vector<T, 2> unit{T(1), T(0)};
+    for (const T scale : {T(1), T(1) / T(1048576)}) {
+        Matrix<T, 2, 2> a;
+        a(0, 0) = a(1, 1) = scale;
+        a(1, 0) = scale * T(1.0e-13);
+        const auto dependent = gmres_k(a, unit, Vector<T, 2>(), T(0), T(1.0e-23));
+        tester.expect_near(std::get<2>(dependent) == 1, true, T(0),
+            "GMRES ignores a negligible nonzero Arnoldi direction.");
+        tester.expect_near(std::get<1>(dependent), Numerical::norm(unit - a * std::get<0>(dependent)), T(0),
+            "Breakdown retains the actual residual of the current step.");
+        a(1, 0) = scale * T(1.0e-9);
+        const auto independent = gmres_k(a, unit, Vector<T, 2>(), T(0), T(1.0e-23));
+        tester.expect_near(std::get<2>(independent) == 2, true, T(0),
+            "GMRES retains a small but independent Arnoldi direction.");
+    }
 
     // The raw Arnoldi squares are outside the normal float range.
     for (const T scale : {T(1.0e-24), T(1.0e24)}) {

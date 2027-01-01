@@ -19,6 +19,7 @@ int main() {
     CheckBaseMatrix<int>().check_dense_diag_integral_arithmetic();
     CheckBaseMatrix<bool>().check_dense_diag_integral_arithmetic();
     check_dense_diag_custom_scalar();
+    check_gmres_ekf_inverse();
 
     CheckPythonNumpy<double> check_python_numpy_double;
     check_python_numpy_double.calc();
